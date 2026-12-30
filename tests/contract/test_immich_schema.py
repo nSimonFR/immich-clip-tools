@@ -17,6 +17,7 @@ a transaction that is rolled back.
 """
 
 import os
+import re
 
 import pytest
 
@@ -130,7 +131,10 @@ def test_the_backfill_scan_plans_as_a_seq_scan_not_an_index_scan(cur):
         pytest.skip("no embeddings in this library")
     cur.execute("EXPLAIN " + backfill.SCAN_CENTROID_SQL, (row[0], [], ZERO_UUID))
     plan = "\n".join(r[0] for r in cur.fetchall())
-    assert "Index Scan" not in plan, plan
+    # Only the embeddings matter: a B-tree on album_asset is exact, and Postgres 19
+    # uses one here.
+    assert "Seq Scan on smart_search" in plan, plan
+    assert not re.search(r"Index.* on smart_search", plan), plan
 
 
 def test_the_centroid_of_several_assets_is_a_real_aggregate(cur):
