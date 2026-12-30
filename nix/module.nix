@@ -45,7 +45,7 @@ let
       apply = true;   # the timer is where dry-run is opted out of
     };
     stack = {
-      inherit (cfg.autoStack) mode threshold owners;
+      inherit (cfg.autoStack) mode threshold average gap span owners;
       calibrated_for = cfg.autoStack.calibratedFor;
       quiet = cfg.autoStack.quiet;
     };
@@ -227,6 +227,21 @@ in
         type = types.numbers.between 0 1;
         default = 0.90;
         description = "Cosine similarity every pair in a stack must reach.";
+      };
+      average = mkOption {
+        type = types.numbers.between 0 1;
+        default = 0.93;
+        description = "What the pairs joining two halves of a stack must average. Raise it for fewer, surer stacks.";
+      };
+      gap = mkOption {
+        type = types.str;
+        default = "60s";
+        description = "Longest time between two neighbours in a stack.";
+      };
+      span = mkOption {
+        type = types.str;
+        default = "2m";
+        description = "Longest time from the first photo of a stack to the last.";
       };
       calibratedFor = mkOption {
         type = types.str;

@@ -30,13 +30,18 @@ class Photo:
 
 @dataclass(frozen=True)
 class Rules:
+    #: What every pair must reach, and what the pairs joining two halves of a group
+    #: must average. The average is what refuses two photos that are merely related.
     threshold: float = 0.90
-    gap: float = 10.0
-    span: float = 30.0
+    average: float = 0.93
+    gap: float = 60.0
+    span: float = 120.0
     max_size: int = 12
     #: This many photos in one unbroken run is an import whose files lost their
     #: dates, not a burst: "taken at" is then the moment they were copied.
     bulk_run: int = 25
+    #: Its own spacing: a real outing has 25 photos less than `gap` apart.
+    bulk_gap: float = 10.0
 
 
 def runs(photos, gap):
@@ -93,9 +98,13 @@ def group(run, similarity, rules, separated=frozenset(), seeds=()):
             members[head] += members.pop(i)
             cluster_of[i] = head
 
-    def alike(a, b):
-        pair = frozenset((a, b))
-        return pair not in separated and similarity.get(pair, -1.0) >= rules.threshold
+    def alike(xs, ys):
+        pairs = [frozenset((a, b)) for a in xs for b in ys]
+        scores = [similarity.get(pair, -1.0) for pair in pairs]
+        # The margin is for rounding: 0.93 averaged with itself is not quite 0.93.
+        return (not any(pair in separated for pair in pairs)
+                and min(scores) >= rules.threshold
+                and sum(scores) / len(scores) >= rules.average - 1e-9)
 
     # Most alike first, ids as the tie-break, so a rerun gives the same answer.
     ranked = sorted(
@@ -108,7 +117,7 @@ def group(run, similarity, rules, separated=frozenset(), seeds=()):
             continue
         if y in seeded:
             x, y = y, x
-        if not all(alike(i, j) for i in members[x] for j in members[y]):
+        if not alike(members[x], members[y]):
             continue
         if not _fits([by_id[i] for i in members[x] + members[y]], rules):
             continue

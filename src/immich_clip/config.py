@@ -143,8 +143,10 @@ class Settings:
     stack_threshold: float = 0.90
     #: The model the threshold was measured with. Similarities do not carry over.
     stack_calibrated_for: str = "ViT-H-14-378-quickgelu__dfn5b"
-    stack_gap: int = 10
-    stack_span: int = 30
+    #: What the pairs joining two halves of a stack must average.
+    stack_average: float = 0.93
+    stack_gap: int = 60
+    stack_span: int = 120
     stack_max_size: int = 12
     #: How long a burst must have stopped arriving before it is judged.
     stack_quiet: int = 300
@@ -376,6 +378,7 @@ def load(path=None, env=None, read_file=read_secret_file):
         stack_db=_env(env, "IMMICH_CLIP_STACK_DB") or stack.get("db") or "",
         stack_threshold=float(stack.get("threshold", Settings.stack_threshold)),
         stack_calibrated_for=stack.get("calibrated_for") or Settings.stack_calibrated_for,
+        stack_average=float(stack.get("average", Settings.stack_average)),
         stack_gap=parse_duration(stack.get("gap"), Settings.stack_gap),
         stack_span=parse_duration(stack.get("span"), Settings.stack_span),
         stack_max_size=int(stack.get("max_size", Settings.stack_max_size)),

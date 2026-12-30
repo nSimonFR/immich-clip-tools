@@ -4,7 +4,7 @@ from itertools import combinations
 
 from immich_clip.stackgroup import Photo, Rules, cover, group, pairs_to_score, runs
 
-R = Rules()
+R = Rules(threshold=0.90, average=0.90, gap=10, span=30)
 
 
 def shots(*times, **kw):
@@ -98,3 +98,13 @@ def test_the_cover_is_the_favourite_else_the_first():
     p = shots(0, 1, 2)
     assert cover(p) == "p0"
     assert cover(p[:2] + [Photo(id="p2", at=2.0, favorite=True)]) == "p2"
+
+
+# ── the average ──────────────────────────────────────────────────────────────
+def test_two_related_photos_are_not_a_stack_but_one_weak_pair_does_not_break_a_burst():
+    r = Rules()
+    pair, burst = shots(0, 9), shots(0, 20, 40, 66)
+    assert group(pair, all_alike(pair, 0.923), r) == []
+    assert ids(group(pair, all_alike(pair, 0.93), r)) == [["p0", "p1"]]
+    assert ids(group(burst, all_alike(burst, 0.96, p0p3=0.91), r)) == [["p0", "p1", "p2", "p3"]]
+    assert len(group(burst, all_alike(burst, 0.96, p0p3=0.89), r)[0]) == 3
