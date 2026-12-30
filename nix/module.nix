@@ -42,6 +42,11 @@ let
       max_age_days = cfg.maxAgeDays;
       apply = true;   # the timer is where dry-run is opted out of
     };
+    stack = {
+      inherit (cfg.autoStack) apply threshold owners;
+      calibrated_for = cfg.autoStack.calibratedFor;
+      quiet = cfg.autoStack.quiet;
+    };
   };
 
   # Common to the sidecar and the drainer: both read Immich's database, and on a
@@ -167,6 +172,44 @@ in
       description = "systemd OnUnitActiveSec for the drain timer.";
     };
 
+    autoStack = {
+      enable = mkEnableOption "stacking bursts, from the plugin's autoStack step";
+      apply = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Write the stacks. Off, the timer only logs what it would do. Read a
+          review page first: `immich-clip-stack scan --review`.
+        '';
+      };
+      threshold = mkOption {
+        type = types.numbers.between 0 1;
+        default = 0.90;
+        description = "Cosine similarity every pair in a stack must reach.";
+      };
+      calibratedFor = mkOption {
+        type = types.str;
+        default = "ViT-H-14-378-quickgelu__dfn5b";
+        description = ''
+          The CLIP model `threshold` was measured on. Nothing is written while
+          Immich runs another one.
+        '';
+      };
+      quiet = mkOption {
+        type = types.str;
+        default = "5m";
+        description = "How long a burst must have stopped arriving before it is judged.";
+      };
+      owners = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = ''
+          Whose uploads the daily catch-up looks at, by Immich email or user id. The
+          workflow step does not need this: it covers whoever added it.
+        '';
+      };
+    };
+
     installPlugin = mkOption {
       type = types.bool;
       default = true;
@@ -254,6 +297,48 @@ in
         OnUnitActiveSec = cfg.drainInterval;
         # So a pass that was due while the machine was off happens on the next
         # boot rather than waiting a full interval.
+        Persistent = true;
+      };
+    };
+
+    # Its own units, so a stacking failure is not an album-filter failure. The pass
+    # reads a local SQLite file and stops there when nothing was uploaded.
+    systemd.services.immich-clip-stack = mkIf cfg.autoStack.enable {
+      description = "Stack bursts among the photos uploaded lately";
+      after = [ "postgresql.service" ];
+      environment.IMMICH_CLIP_CONFIG = "${configFile}";
+      serviceConfig = hardening // {
+        Type = "oneshot";
+        User = cfg.user;
+        ExecStart = "${cfg.package}/bin/immich-clip-stack run";
+        StateDirectory = baseNameOf cfg.stateDir;
+        StateDirectoryMode = "0750";
+      };
+    };
+    systemd.timers.immich-clip-stack = mkIf cfg.autoStack.enable {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "12min";
+        OnUnitActiveSec = "5min";
+      };
+    };
+    systemd.services.immich-clip-stack-daily = mkIf cfg.autoStack.enable {
+      description = "Look again at the last days' uploads, for bursts the step missed";
+      after = [ "postgresql.service" "network-online.target" ];
+      wants = [ "network-online.target" ];
+      environment.IMMICH_CLIP_CONFIG = "${configFile}";
+      serviceConfig = hardening // {
+        Type = "oneshot";
+        User = cfg.user;
+        ExecStart = "${cfg.package}/bin/immich-clip-stack run --recent-days 3";
+        StateDirectory = baseNameOf cfg.stateDir;
+        StateDirectoryMode = "0750";
+      };
+    };
+    systemd.timers.immich-clip-stack-daily = mkIf cfg.autoStack.enable {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "21:30";
         Persistent = true;
       };
     };

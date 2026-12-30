@@ -43,6 +43,21 @@ numbers agree with Immich's own smart search because they are Immich's numbers.
 - **Shared libraries work**, with one API key per user — and it tells you by name
   when one is missing, instead of quietly filing nothing.
 
+## Auto-stack
+
+Turns bursts into [Immich stacks](https://docs.immich.app): photos taken moments
+apart that show the same thing. Add the **Stack bursts** step to a workflow and
+uploads are stacked a few minutes after the burst stops arriving.
+
+- **Every pair has to match**, not just neighbours, so a slow pan or two different
+  poses do not end up in one stack.
+- **Yours stay yours.** It never touches a stack you made or edited, and a stack
+  you undo is never made again.
+- **Off until you have looked.** `immich-clip-stack scan --review page.html` shows
+  every stack it would make, and `undo --all` takes back every one it made.
+
+See **[docs/stacks.md](./docs/stacks.md)**.
+
 ## Quickstart
 
 ```bash

@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from immich_clip import backfill, exclusions, schema, store
+from immich_clip import backfill, exclusions, schema, stack, store
 
 DSN = os.environ.get("IMMICH_CLIP_CONTRACT_DSN", "")
 
@@ -56,6 +56,18 @@ def test_every_table_and_column_the_probe_requires_exists(cur):
     # The same check the sidecar runs at startup. If this fails, the sidecar will
     # refuse to start — which is the point.
     schema.check(cur)
+
+
+def test_every_table_and_column_auto_stack_requires_exists(cur):
+    schema.check(cur, schema.STACK_REQUIRED)
+
+
+def test_the_auto_stack_queries_run(cur):
+    assert stack.load_photos(cur, ZERO_UUID, 0, 1) == []
+    assert stack.similarities(cur, [(ZERO_UUID, ZERO_UUID)]) == {}
+    assert stack.current(cur, [ZERO_UUID]) == {}
+    assert stack.covers(cur, [ZERO_UUID]) == {}
+    assert stack.members_of(cur, [ZERO_UUID]) == {}
 
 
 def test_pgvector_answers_the_two_operators_the_whole_project_rests_on(cur):

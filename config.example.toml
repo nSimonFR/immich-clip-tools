@@ -82,3 +82,27 @@ max_age_days = 30
 # SAFE default: false. The drainer reports and writes nothing until this is on.
 # The systemd unit and the compose service are where that is opted out of.
 apply = false
+
+[stack]
+# Turn bursts into stacks. SAFE default: false, so `immich-clip-stack run` only
+# logs. Read a review page first (docs/stacks.md).
+apply = false
+
+# Cosine similarity EVERY pair in a stack must reach, and the CLIP model it was
+# measured on. Nothing is written while Immich runs another model.
+threshold = 0.90
+calibrated_for = "ViT-H-14-378-quickgelu__dfn5b"
+
+# At most `gap` between neighbours, `span` from first to last, `max_size` photos.
+gap = "10s"
+span = "30s"
+max_size = 12
+
+# Judge a burst once nothing around it has been uploaded for this long.
+quiet = "5m"
+
+# Stacks written per pass, so an import cannot flood a small server.
+batch = 20
+
+# Whose uploads `run --recent-days N` looks at again. Email or user id.
+owners = []

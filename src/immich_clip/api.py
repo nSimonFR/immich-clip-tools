@@ -16,7 +16,7 @@ assets. See `config.ApiKey`.
 import json
 import urllib.request
 
-from .httpjson import get_json, post_json, put_json
+from .httpjson import delete_json, get_json, post_json, put_json
 
 BATCH = 500
 
@@ -128,6 +128,36 @@ def start_job(cfg, name, force=False, opener=None):
         headers(cfg),
         opener=opener,
     )
+
+
+def create_stack(cfg, asset_ids, owner, opener=None):
+    """Stack these photos, the first one as the cover. Returns (stackId, member ids).
+
+    Immich absorbs any stack whose cover is in the list, and has no "add to a
+    stack" call: growing a stack IS creating it again with its cover first.
+
+    The timeout is long because this may be the call that wakes the server.
+    """
+    _, body = post_json(
+        f"{cfg.immich_url}/api/stacks", {"assetIds": list(asset_ids)},
+        headers(cfg, owner), timeout=120, opener=opener)
+    stack = json.loads(body)
+    return stack["id"], [a["id"] for a in stack.get("assets") or []]
+
+
+def delete_stacks(cfg, stack_ids, owner, opener=None):
+    """Unstack. The photos themselves are untouched."""
+    return delete_json(f"{cfg.immich_url}/api/stacks", {"ids": list(stack_ids)},
+                       headers(cfg, owner), timeout=120, opener=opener)
+
+
+def thumbnail(cfg, asset_id, owner, opener=None):
+    """(content type, bytes) of the small preview."""
+    req = urllib.request.Request(
+        f"{cfg.immich_url}/api/assets/{asset_id}/thumbnail?size=thumbnail",
+        headers=headers(cfg, owner))
+    with (opener or urllib.request.urlopen)(req, timeout=120) as resp:
+        return resp.headers.get("Content-Type") or "image/webp", resp.read()
 
 
 def create_album(cfg, name, description="", opener=None, owner=None):

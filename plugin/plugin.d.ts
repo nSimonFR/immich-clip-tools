@@ -9,6 +9,7 @@
 // `hostFunctions: true` — everything else gets a stub that throws.
 declare module "main" {
   export function clipFilter(): I32;
+  export function autoStack(): I32;
 }
 
 declare module "extism:host" {

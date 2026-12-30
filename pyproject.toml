@@ -34,6 +34,7 @@ immich-clip-profile = "immich_clip.profile:main"
 immich-clip-backfill = "immich_clip.backfill:main"
 immich-clip-drain = "immich_clip.drain:main"
 immich-clip-doctor = "immich_clip.doctor:main"
+immich-clip-stack = "immich_clip.stack:main"
 
 [tool.setuptools.packages.find]
 where = [ "src" ]

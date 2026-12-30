@@ -1,0 +1,158 @@
+"""Auto-stack against a real Immich: real rows, real stacks, embeddings we chose.
+
+Each test takes its photos in its own year, so none of them sees another's.
+"""
+
+import itertools
+import time
+
+import pytest
+
+from immich_clip import stack, stackstate
+from test_end_to_end import EAST, NORTH
+
+YEARS = itertools.count(1980)
+MODEL = "ViT-B-32__openai"
+
+
+@pytest.fixture
+def burst(admin, image, embed, cur):
+    """Upload photos taken at the given second offsets, all looking the same."""
+    base = time.mktime((next(YEARS), 6, 1, 12, 0, 0, 0, 0, 0))
+
+    def make(*offsets, look=NORTH, client=admin):
+        out = []
+        for s in offsets:
+            asset = client.upload(image("burst"))
+            embed(asset, look)
+            # Set after the upload settles: Immich's metadata job rewrites the date.
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                cur.execute('SELECT 1 FROM asset_exif WHERE "assetId" = %s '
+                            'AND "dateTimeOriginal" IS NOT NULL', (asset,))
+                if cur.fetchone():
+                    break
+                time.sleep(0.3)
+            cur.execute('UPDATE asset SET "fileCreatedAt" = to_timestamp(%s), '
+                        'visibility = \'timeline\' WHERE id = %s', (base + s, asset))
+            out.append(asset)
+        return out
+    return make
+
+
+@pytest.fixture
+def cfg(settings_for):
+    # No ML server here, so the model is pinned rather than asked for.
+    return settings_for(model=MODEL, stack_calibrated_for=MODEL, stack_quiet=0)
+
+
+@pytest.fixture
+def state(cfg):
+    conn = stackstate.connect(cfg.stack_db)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def run(cfg, state, cur):
+    def go(arrived=(), later=0, **kw):
+        now = time.time() + later
+        stackstate.arrive(state, arrived, now)
+        stack.run_once(cfg, state, cur, apply=True, now=now, log=print, **kw)
+    return go
+
+
+def stack_of(cur, asset):
+    cur.execute('SELECT "stackId" FROM asset WHERE id = %s', (asset,))
+    return cur.fetchone()[0]
+
+
+def cover_of(cur, stack_id):
+    cur.execute('SELECT "primaryAssetId" FROM stack WHERE id = %s', (stack_id,))
+    return str(cur.fetchone()[0])
+
+
+def test_a_burst_becomes_one_stack(burst, run, cur):
+    a, b, c = burst(0, 1, 2)
+    run([a, b, c])
+    assert stack_of(cur, a) and stack_of(cur, a) == stack_of(cur, b) == stack_of(cur, c)
+    assert cover_of(cur, stack_of(cur, a)) == a
+
+
+def test_a_different_photo_in_the_same_seconds_stays_out(burst, run, cur):
+    a, b = burst(0, 2)
+    [other] = burst(1, look=EAST)
+    run([a, b, other])
+    assert stack_of(cur, a) == stack_of(cur, b) is not None
+    assert stack_of(cur, other) is None
+
+
+def test_a_late_photo_joins_and_no_empty_stack_is_left_behind(burst, run, cur):
+    a, b = burst(5, 6)
+    run([a, b])
+    before = stack_of(cur, a)
+    [late] = burst(1)
+    run([late])
+    assert stack_of(cur, a) == stack_of(cur, b) == stack_of(cur, late)
+    assert cover_of(cur, stack_of(cur, a)) == a
+    cur.execute("SELECT count(*) FROM stack WHERE id = %s", (before,))
+    assert cur.fetchone()[0] == 0
+
+
+def test_a_stack_made_by_hand_is_left_as_it_is(admin, burst, run, cur):
+    mine = burst(0, 1)
+    status, made = admin.post("/api/stacks", {"assetIds": mine})
+    assert status in (200, 201)
+    a, b = burst(2, 3)
+    run([a, b])
+    assert {str(stack_of(cur, i)) for i in mine} == {made["id"]}
+    assert stack_of(cur, a) == stack_of(cur, b) != stack_of(cur, mine[0])
+
+
+def test_a_stack_undone_in_immich_does_not_come_back(admin, burst, run, cur):
+    a, b = burst(0, 1)
+    run([a, b])
+    status, _ = admin.delete(f"/api/stacks/{stack_of(cur, a)}")
+    assert status in (200, 204)
+    run([a, b])
+    assert stack_of(cur, a) is None and stack_of(cur, b) is None
+
+
+def test_a_photo_taken_out_in_immich_does_not_come_back(admin, burst, run, cur):
+    a, b, c = burst(0, 1, 2)
+    run([a, b, c])
+    status, _ = admin.delete(f"/api/stacks/{stack_of(cur, a)}/assets/{c}")
+    assert status in (200, 204)
+    run([c])
+    assert stack_of(cur, a) == stack_of(cur, b) is not None
+    assert stack_of(cur, c) is None
+
+
+def test_undo_unstacks_and_keeps_the_photos(cfg, state, burst, run, cur):
+    a, b = burst(0, 1)
+    run([a, b])
+    stack.undo(cfg, state, cur, apply=True, log=print)
+    assert stack_of(cur, a) is None and stack_of(cur, b) is None
+    cur.execute('SELECT count(*) FROM asset WHERE id = ANY(%s::uuid[]) '
+                'AND "deletedAt" IS NULL', ([a, b],))
+    assert cur.fetchone()[0] == 2
+
+
+def test_another_persons_photos_are_refused_and_not_retried(
+        second_user, burst, run, state, cur):
+    a, b = burst(0, 1, client=second_user)
+    run([a, b])             # with the admin's key
+    assert stack_of(cur, a) is None
+    assert stackstate.waiting(state) == 0
+
+
+def test_the_past_can_be_scanned_and_reviewed(admin, cfg, state, burst, cur, tmp_path):
+    a, b = burst(0, 1)
+    cur.execute('SELECT extract(epoch FROM "fileCreatedAt") FROM asset WHERE id = %s', (a,))
+    at = float(cur.fetchone()[0])
+    page, out = tmp_path / "review.html", []
+    stack.scan(cfg, state, cur, admin.me()["email"], at - 60, at + 60,
+               review=str(page), out=out.append)
+    assert "1 stacks proposed" in out[0]
+    assert a in page.read_text()
+    assert stack_of(cur, a) is None

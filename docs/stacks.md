@@ -1,0 +1,63 @@
+# Auto-stack
+
+Photos taken moments apart that show the same thing become one Immich stack.
+
+## How it decides
+
+1. The **Stack bursts** workflow step notes each upload and returns at once.
+2. `immich-clip-stack run`, every 5 minutes, takes the uploads whose surroundings
+   have been quiet for `quiet` (5 min) and whose neighbours are all embedded.
+3. Among that owner's timeline photos, a stack is a set where:
+   - neighbours are at most `gap` (10 s) apart, first to last at most `span` (30 s);
+   - **every pair** has a cosine similarity of at least `threshold` (0.90);
+   - there are at most `max_size` (12) photos. A longer burst makes several stacks.
+4. The cover is your favourite if one is in the set, else the first photo. The
+   first photo is a placeholder: on labelled bursts it was the best shot about as
+   often as chance.
+
+## Turning it on
+
+```bash
+# 1. See what it would do. Writes nothing to Immich.
+immich-clip-stack scan --owner you@example.com --since 2026-10-01 --review page.html
+# 2. Mark the wrong ones in the page, and run the `reject` command it gives you.
+# 3. A small first batch, then look at it in Immich.
+immich-clip-stack scan --owner you@example.com --since 2026-10-01 --limit 20 --apply
+# 4. New uploads: add the step to a workflow (trigger: Asset Metadata Extraction)
+#    and set [stack] apply = true.
+```
+
+The review page contains your photos. Keep it private.
+
+`immich-clip-stack undo --all --apply` deletes every stack this tool made and that
+nobody edited. The photos stay, and are not stacked together again unless you add
+`--again`.
+
+## What it leaves alone
+
+- **Photos already in a stack it did not make**, and its own stacks once anybody
+  has changed their cover or their photos.
+- **Stacks you undid, and photos you took out.** Remembered as pairs that never
+  share a stack again, in `stacks.sqlite`. **Back that file up**: Immich keeps no
+  record of what a deleted stack held.
+- **Flagged duplicates.** Immich's duplicate detection skips stacked photos, so
+  stacking them would hide them from that review. Resolve them, then scan again.
+- **Imports whose files lost their dates.** 25 or more photos in one unbroken run
+  is a copy, not a burst.
+- **Archived, hidden and locked photos, and videos.**
+
+## The threshold
+
+0.90 was measured on one library with `ViT-H-14-378-quickgelu__dfn5b`: it kept 32
+of 35 labelled bursts and none of 19 groups that mixed different photos. The same
+groups were used to choose it, so treat it as a starting point.
+
+Similarities do not carry over between CLIP models. If Immich runs another one than
+`calibrated_for`, nothing is written until you review a scan and set both.
+
+## Limits
+
+- **One key per person.** A key can only stack its owner's photos.
+- **Growing a stack makes a new one** (Immich has no "add to a stack"), so its id
+  changes.
+- Similar but deliberate shots, such as exposure brackets, do get stacked.

@@ -176,6 +176,36 @@ def clip_filter_method(sidecar_url, host):
     }
 
 
+def auto_stack_method(sidecar_url, host):
+    return {
+        "name": "autoStack",
+        "title": "Stack bursts",
+        "description": (
+            "Note the upload, so that photos taken moments apart that show the same "
+            "thing become one stack a few minutes later. Needs the immich-clip-stack "
+            "timer."
+        ),
+        "types": ["AssetV1"],
+        "hostFunctions": True,
+        "allowedHosts": [host],
+        "uiHints": [],
+        "schema": {
+            "type": "object",
+            "properties": {
+                "sidecar": {
+                    "type": "string",
+                    "title": "Sidecar URL",
+                    "description": (
+                        "The same address as the content filter's. Its hostname must "
+                        "match allowedHosts in the plugin manifest."
+                    ),
+                    "default": sidecar_url,
+                },
+            },
+        },
+    }
+
+
 def build(sidecar_url, plugin_name, build_id):
     host = urlparse(sidecar_url).hostname or "127.0.0.1"
     return {
@@ -192,6 +222,7 @@ def build(sidecar_url, plugin_name, build_id):
         "wasmPath": "clip_filter.wasm",
         "methods": [
             clip_filter_method(sidecar_url, host),
+            auto_stack_method(sidecar_url, host),
         ],
     }
 

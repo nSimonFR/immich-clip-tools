@@ -65,6 +65,24 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: ["while true; do immich-clip-drain; sleep 900; done"]
 
+  # Burst stacking. Drop this service if you do not use the step.
+  immich-clip-stack:
+    image: ghcr.io/nsimonfr/immich-clip-tools:latest
+    restart: always
+    depends_on: [immich-clip-filter]
+    environment:
+      IMMICH_URL: http://immich-server:2283
+      IMMICH_DB_URL: postgresql://${DB_USERNAME}:${DB_PASSWORD}@database:5432/${DB_DATABASE_NAME}
+      IMMICH_API_KEY_FILE: /run/secrets/immich_api_key
+      # Only logs until this is "true". Look at a review page first: docs/stacks.md
+      IMMICH_CLIP_STACK_APPLY: "false"
+    secrets:
+      - immich_api_key
+    volumes:
+      - immich-clip-state:/var/lib/immich-clip
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while true; do immich-clip-stack run; sleep 300; done"]
+
 secrets:
   immich_api_key:
     file: ./immich-api-key.txt

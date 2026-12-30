@@ -12,7 +12,7 @@ Nothing here writes. Run it after installing, and after upgrading Immich.
 import argparse
 import sys
 
-from . import api, queue, schema
+from . import api, queue, schema, stackstate
 from .config import ConfigError, config_path, load
 from .logs import logger
 from .store import connect_pg
@@ -130,12 +130,34 @@ def check_queue(cfg):
         conn.close()
 
 
+def check_stacks(cfg, connect=None):
+    if not cfg.stack_apply:
+        yield _ok("auto-stack", "off")
+        return
+    try:
+        conn = (connect or connect_pg)(cfg)
+        try:
+            conn.autocommit = True
+            schema.check(conn.cursor(), schema.STACK_REQUIRED)
+        finally:
+            conn.close()
+        state = stackstate.connect(cfg.stack_db)
+        try:
+            yield _ok("auto-stack", f"{len(stackstate.ours(state))} stacks made, "
+                                    f"{stackstate.waiting(state)} uploads to judge")
+        finally:
+            state.close()
+    except Exception as e:  # noqa: BLE001
+        yield _bad("auto-stack", str(e).splitlines()[0])
+
+
 def run(cfg, env=None, connect=None, opener=None, out=print):
     checks = (
         list(check_config(cfg, env))
         + list(check_database(cfg, connect=connect))
         + list(check_api(cfg, opener=opener))
         + list(check_queue(cfg))
+        + list(check_stacks(cfg, connect=connect))
     )
     for ok, name, detail in checks:
         out(f"  {'✓' if ok else '✗'}  {name:<14} {detail}")

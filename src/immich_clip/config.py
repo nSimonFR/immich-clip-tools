@@ -133,6 +133,23 @@ class Settings:
     #: SAFE default. A Settings built from an empty environment cannot write.
     apply: bool = False
 
+    # ── Auto-stack ───────────────────────────────────────────────────────────
+    #: Off until asked for, separately from the drainer's `apply`.
+    stack_apply: bool = False
+    stack_db: str = ""
+    stack_threshold: float = 0.90
+    #: The model the threshold was measured with. Similarities do not carry over.
+    stack_calibrated_for: str = "ViT-H-14-378-quickgelu__dfn5b"
+    stack_gap: int = 10
+    stack_span: int = 30
+    stack_max_size: int = 12
+    #: How long a burst must have stopped arriving before it is judged.
+    stack_quiet: int = 300
+    #: Stacks written per pass, so an import cannot flood a small server.
+    stack_batch: int = 20
+    #: Whose recent photos the daily catch-up looks at (email or user id).
+    stack_owners: tuple = ()
+
     def __post_init__(self):
         # Derived rather than defaulted, so `state_dir = "/data"` in one line of
         # TOML moves all three.
@@ -140,6 +157,8 @@ class Settings:
             object.__setattr__(self, "profile_dir", f"{self.state_dir}/profiles")
         if not self.queue_db:
             object.__setattr__(self, "queue_db", f"{self.state_dir}/pending.sqlite")
+        if not self.stack_db:
+            object.__setattr__(self, "stack_db", f"{self.state_dir}/stacks.sqlite")
 
     # ── Derived views ────────────────────────────────────────────────────────
     @property
@@ -272,6 +291,7 @@ def load(path=None, env=None, read_file=read_secret_file):
     immich = doc.get("immich") or {}
     sidecar = doc.get("sidecar") or {}
     drain = doc.get("drain") or {}
+    stack = doc.get("stack") or {}
 
     keys = _keys_from_toml(immich, read_file)
     # An env key wins outright: it is the most specific thing the operator said.
@@ -322,4 +342,14 @@ def load(path=None, env=None, read_file=read_secret_file):
             env, "IMMICH_CLIP_REQUEUE_EVERY", parse_duration(drain.get("requeue_every"), 3600)
         ),
         apply=_env_bool(env, "IMMICH_CLIP_DRAIN_APPLY", bool(drain.get("apply", False))),
+        stack_apply=_env_bool(env, "IMMICH_CLIP_STACK_APPLY", bool(stack.get("apply", False))),
+        stack_db=_env(env, "IMMICH_CLIP_STACK_DB") or stack.get("db") or "",
+        stack_threshold=float(stack.get("threshold", Settings.stack_threshold)),
+        stack_calibrated_for=stack.get("calibrated_for") or Settings.stack_calibrated_for,
+        stack_gap=parse_duration(stack.get("gap"), Settings.stack_gap),
+        stack_span=parse_duration(stack.get("span"), Settings.stack_span),
+        stack_max_size=int(stack.get("max_size", Settings.stack_max_size)),
+        stack_quiet=parse_duration(stack.get("quiet"), Settings.stack_quiet),
+        stack_batch=int(stack.get("batch", Settings.stack_batch)),
+        stack_owners=tuple(stack.get("owners") or ()),
     )

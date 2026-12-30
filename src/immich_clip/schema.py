@@ -33,6 +33,17 @@ REQUIRED = {
     "user": ["id", "email"],
 }
 
+#: What auto-stack reads. A separate list on purpose: were these in REQUIRED, an
+#: Immich release that reworks stacks would also stop the album filter.
+STACK_REQUIRED = {
+    "smart_search": ["assetId", "embedding"],
+    "asset": ["id", "ownerId", "deletedAt", "type", "visibility", "originalFileName",
+              "fileCreatedAt", "createdAt", "isFavorite", "isOffline", "duplicateId",
+              "stackId"],
+    "stack": ["id", "ownerId", "primaryAssetId"],
+    "user": ["id", "email"],
+}
+
 
 class SchemaMismatch(Exception):
     """Immich's schema is not the shape the SQL expects."""
