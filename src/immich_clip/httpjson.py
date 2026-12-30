@@ -38,6 +38,16 @@ def post_json(url, payload, headers=None, timeout=60, opener=None):
         return resp.status, resp.read().decode()
 
 
+def delete_json(url, payload, headers=None, timeout=60, opener=None):
+    """DELETE with a JSON body, which is how Immich deletes in bulk. 204 -> {}."""
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(), headers=hdrs, method="DELETE"
+    )
+    return http_json(req, timeout=timeout, opener=opener)
+
+
 def put_json(url, payload, headers=None, timeout=60, opener=None):
     """PUT a JSON body, decode the JSON reply.
 

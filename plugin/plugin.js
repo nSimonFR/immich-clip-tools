@@ -146,4 +146,40 @@ function clipFilter() {
   Host.outputString(JSON.stringify({ workflow: { continue: true } }));
 }
 
-module.exports = { clipFilter };
+// Notes an upload for burst stacking. The rest of the burst may still be on the
+// phone, so nothing is decided here: immich-clip-stack judges the photo once its
+// surroundings have gone quiet.
+//
+// Always continues, even on failure. Unlike clipFilter this gates nothing, and a
+// stacking problem must not stop another step of the same workflow.
+function autoStack() {
+  try {
+    const payload = JSON.parse(Host.inputString());
+    const config = payload.config || {};
+    const asset = (payload.data || {}).asset || {};
+    if (asset.id && (!asset.type || asset.type === "IMAGE")) {
+      const url = (config.sidecar || DEFAULTS.sidecar).replace(/(\/classify)?\/*$/, "/stack");
+      const request = JSON.stringify({
+        authToken: (payload.workflow || {}).authToken,
+        args: [
+          url,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ assetId: asset.id }),
+          },
+        ],
+      });
+      const offset = httpRequest(Memory.fromString(request).offset);
+      const result = JSON.parse(Memory.find(offset).readString());
+      if (!result.success || !(result.response || {}).ok) {
+        console.log("auto-stack: upload not noted, the daily pass will find it");
+      }
+    }
+  } catch (e) {
+    console.log("auto-stack: " + e);
+  }
+  Host.outputString(JSON.stringify({ workflow: { continue: true } }));
+}
+
+module.exports = { clipFilter, autoStack };

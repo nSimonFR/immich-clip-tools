@@ -32,7 +32,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import api, exclusions, queue, schema
+from . import api, exclusions, queue, schema, stackstate
 from .config import load
 from .logs import logger
 from .store import ProfileError, asset_owner, connect_pg, resolve_rule, score_rule
@@ -236,7 +236,11 @@ def routes(cfg, handle_fn=None):
     and every path used to be a classify.
     """
     classify_route = handle_fn or (lambda req: handle(cfg, req))
-    return {"/classify": classify_route, "/": classify_route}
+    return {
+        "/classify": classify_route,
+        "/": classify_route,
+        "/stack": lambda req: stackstate.note(cfg, req),
+    }
 
 
 def make_handler(cfg, handle_fn=None, log=log):

@@ -50,6 +50,10 @@ python3Packages.buildPythonPackage {
     "immich_clip.queue"
     "immich_clip.exclusions"
     "immich_clip.vectors"
+    "immich_clip.stack"
+    "immich_clip.stackgroup"
+    "immich_clip.stackreview"
+    "immich_clip.stackstate"
   ];
 
   meta = {
