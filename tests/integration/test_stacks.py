@@ -93,10 +93,26 @@ def test_review_page_shows_real_thumbnails_and_an_approval_makes_the_stack(
         code, kind, data = reviewserver.answer(
             cfg, "GET", f"{path}/photo/{a}?size={size}", state=state)
         assert code == 200 and kind.startswith("image/") and data
-    reviewserver.answer(cfg, "POST", path, json.dumps({"approve": [p["id"]]}).encode(),
-                        state=state)
+    reviewserver.answer(cfg, "POST", path, json.dumps(
+        {"approve": [p["id"]], "edits": {p["id"]: {"cover": b}}}).encode(), state=state)
     assert stack.run_once(cfg, state, cur, review=True, now=now) == 0
     assert stack_of(cur, a) == stack_of(cur, b) is not None
+    assert cover_of(cur, stack_of(cur, a)) == b
+
+
+def test_a_grown_stack_can_change_cover(burst, cfg, state, run, cur):
+    a, b, late = burst(0, 1, 2)
+    cur.execute("UPDATE asset SET visibility = 'archive' WHERE id = %s", (late,))
+    run([a, b])
+    cur.execute("UPDATE asset SET visibility = 'timeline' WHERE id = %s", (late,))
+    now = time.time()
+    stackstate.arrive(state, [late], now)
+    stack.run_once(cfg, state, cur, review=True, now=now)
+    [p] = stackstate.proposals(state, "pending")
+    stackstate.decide(state, p["owner"], [p["id"]], [], now, {p["id"]: {"cover": late}})
+    stack.run_once(cfg, state, cur, review=True, now=now)
+    assert stack_of(cur, a) == stack_of(cur, b) == stack_of(cur, late) is not None
+    assert cover_of(cur, stack_of(cur, a)) == late
 
 
 def test_a_different_photo_in_the_same_seconds_stays_out(burst, run, cur):

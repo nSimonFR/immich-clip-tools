@@ -263,3 +263,46 @@ def test_doctor_says_when_nobody_would_hear_of_a_review(cfg):
     from immich_clip import doctor
     assert [ok for ok, *_ in doctor.check_review(cfg.with_(review_port=1))] == [True, True]
     assert [ok for ok, *_ in doctor.check_review(cfg.with_(notify_webhook=""))] == [False, False]
+
+
+# ── correcting a stack instead of refusing it ────────────────────────────────
+def test_a_chosen_cover_and_a_removed_photo_are_respected(world, state, cfg):  # noqa: F811
+    a, b, c = world.add(0), world.add(1), world.add(2)
+    ask(world, state, cfg, a, b, c)
+    i = pending(state)[0]["id"]
+    path = f"/r/{stackstate.token_for(state, ME)}"
+    call(cfg, state, "POST", path, json.dumps(
+        {"approve": [i], "edits": {i: {"cover": c, "remove": [a, "not-in-it"]}}}).encode())
+    ask(world, state, cfg, now=NOW + 900)
+    assert world.groups() == [sorted([b, c])] and list(world.stacks.values()) == [c]
+    ask(world, state, cfg, a, now=NOW + 1800)
+    assert not pending(state)                       # the photo taken out stays out
+
+
+def test_a_nonsense_edit_cannot_break_a_stack(world, state, cfg):  # noqa: F811
+    a, b = world.add(0), world.add(1)
+    ask(world, state, cfg, a, b)
+    i = pending(state)[0]["id"]
+    stackstate.decide(state, ME, [i], [], NOW, {i: {"cover": "elsewhere"}})
+    assert stackstate.proposals(state, "approved")[0]["cover"] == a
+
+
+def test_removing_all_but_one_photo_means_no(world, state, cfg):  # noqa: F811
+    a, b = world.add(0), world.add(1)
+    ask(world, state, cfg, a, b)
+    i = pending(state)[0]["id"]
+    assert stackstate.decide(state, ME, [i], [], NOW, {i: {"remove": [a]}}) == {
+        "approved": 0, "wrong": 1}
+
+
+def test_a_grown_stack_can_change_cover_but_not_lose_photos(world, state, cfg):  # noqa: F811
+    a, b = world.add(0), world.add(1)
+    ask(world, state, cfg, a, b)
+    say(state, approve=[pending(state)[0]["id"]])
+    c = world.add(2)
+    ask(world, state, cfg, now=NOW + 900)
+    ask(world, state, cfg, c, now=NOW + 1800)
+    i = pending(state)[0]["id"]
+    stackstate.decide(state, ME, [i], [], NOW, {i: {"cover": c, "remove": [a]}})
+    ask(world, state, cfg, now=NOW + 2700)
+    assert world.groups() == [sorted([a, b, c])] and list(world.stacks.values()) == [c]

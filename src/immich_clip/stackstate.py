@@ -225,16 +225,45 @@ def drop(conn, proposal_id):
     conn.commit()
 
 
-def decide(conn, owner, approve, wrong, now):
+def edited(proposal, edit):
+    """(proposal as the person wants it, ids they took out).
+
+    Ids that are not in the stack are ignored. A stack being grown keeps its
+    photos: Immich merges the old one whole.
+    """
+    photos = proposal["photos"]
+    out = set() if proposal["replaces"] else (
+        set(edit.get("remove") or ()) & {p["id"] for p in photos})
+    kept = [p for p in photos if p["id"] not in out]
+    ids = [p["id"] for p in kept]
+    cover = next((c for c in (edit.get("cover"), proposal["cover"]) if c in ids),
+                 ids[0] if ids else "")
+    return dict(proposal, photos=kept, cover=cover), out
+
+
+def decide(conn, owner, approve, wrong, now, edits=None):
     """Record a review. Only what is still pending counts: a stack that changed
-    after the page was loaded has a new id, and is shown again."""
+    after the page was loaded has a new id, and is shown again.
+
+    `edits` is {id: {"cover": photo, "remove": [photo]}} for approved stacks. A
+    photo taken out never shares a stack with the ones that stayed."""
+    edits = edits or {}
     conn.execute("BEGIN IMMEDIATE")
     with conn:
         waiting = {p["id"]: p for p in proposals(conn, "pending", owner)}
         wrong = [i for i in dict.fromkeys(wrong) if i in waiting]
         approve = [i for i in dict.fromkeys(approve) if i in waiting and i not in wrong]
-        conn.executemany("UPDATE proposals SET status = 'approved' WHERE id = ?",
-                         [(i,) for i in approve])
+        for i in list(approve):
+            stack, out = edited(waiting[i], edits.get(i) or {})
+            kept = [p["id"] for p in stack["photos"]]
+            if len(kept) < 2:
+                approve.remove(i)
+                wrong.append(i)
+                continue
+            conn.executemany("INSERT OR IGNORE INTO separated VALUES (?, ?, ?)",
+                             [(*sorted((a, b)), int(now)) for a in out for b in kept])
+            conn.execute("UPDATE proposals SET status = 'approved', body = ? WHERE id = ?",
+                         (json.dumps(stack), i))
         for i in wrong:
             ids = sorted(p["id"] for p in waiting[i]["photos"])
             conn.executemany("INSERT OR IGNORE INTO separated VALUES (?, ?, ?)",

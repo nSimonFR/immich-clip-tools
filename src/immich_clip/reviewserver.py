@@ -2,7 +2,8 @@
 
     GET  /r/<token>                 the stacks waiting for this person
     GET  /r/<token>/photo/<id>      one of THEIR photos (?size=preview for a big one)
-    POST /r/<token> {"approve": [id], "wrong": [id]}
+    POST /r/<token> {"approve": [id], "wrong": [id],
+                     "edits": {id: {"cover": photo, "remove": [photo]}}}
 
 It listens on its own port, so publishing it does not publish the sidecar, whose
 routes trust whoever can reach them. The token is the only authorization: it names
@@ -71,9 +72,12 @@ def _answer(cfg, state, method, target, body, thumbnail):
         try:
             req = json.loads(body)
             approve, wrong = ([str(i) for i in req.get(k) or []] for k in ("approve", "wrong"))
+            edits = {str(i): {"cover": str(e.get("cover") or ""),
+                              "remove": [str(p) for p in e.get("remove") or []]}
+                     for i, e in (req.get("edits") or {}).items()}
         except (ValueError, AttributeError, TypeError):
             return 400, "text/plain", b"bad request"
-        done = stackstate.decide(state, owner, approve, wrong, time.time())
+        done = stackstate.decide(state, owner, approve, wrong, time.time(), edits)
         log(f"{done['approved']} stacks approved, {done['wrong']} marked wrong")
         return 200, "application/json", json.dumps(done).encode()
 

@@ -31,8 +31,8 @@ The review page contains your photos. Keep it private.
 
 ### Asking first
 
-With `mode = "review"`, new stacks wait on a web page instead of being written. Mark
-the wrong ones, confirm, and the next `run` writes the rest. Wrong ones are never
+With `mode = "review"`, new stacks wait on a web page instead of being written. Pick
+another cover, take out single photos, mark the wrong stacks, confirm, and the next `run` writes the rest. Wrong ones are never
 proposed again.
 
 ```toml
