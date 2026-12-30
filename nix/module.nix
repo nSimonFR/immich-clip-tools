@@ -26,7 +26,7 @@ let
     inherit (cfg) pluginName;
   };
 
-  configFile = (pkgs.formats.toml { }).generate "immich-clip.toml" {
+  configFile = (pkgs.formats.toml { }).generate "immich-clip.toml" ({
     immich = {
       url = cfg.immichUrl;
       clip_model = cfg.clipModel;
@@ -58,7 +58,7 @@ let
       // lib.optionalAttrs (cfg.autoStack.notify.webhookFile != null) {
         webhook_file = cfg.autoStack.notify.webhookFile;
       };
-  };
+  });
 
   # Common to the sidecar and the drainer: both read Immich's database, and on a
   # same-host install they do it over the unix socket under peer auth, which is
