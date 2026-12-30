@@ -9,9 +9,12 @@ exclusions nothing can rebuild, and resetting stacks must never risk them.
               request whose reply timed out, and that stack must still be ours.
 * `separated` pairs a person took apart. NOT reproducible: Immich logs only the
               id of a deleted stack, never what was in it, and prunes even that.
+* `proposals` stacks waiting for a person: pending, then approved. Transient.
+* `links`     the secret in each owner's review address.
 """
 
 import json
+import secrets
 import sqlite3
 import time
 import uuid
@@ -43,6 +46,18 @@ CREATE TABLE IF NOT EXISTS separated (
     b TEXT NOT NULL,
     since INTEGER NOT NULL,
     PRIMARY KEY (a, b)
+);
+CREATE TABLE IF NOT EXISTS proposals (
+    id         TEXT PRIMARY KEY,
+    owner      TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    createdAt  INTEGER NOT NULL,
+    notifiedAt INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS links (
+    owner TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE
 );
 """
 
@@ -174,3 +189,78 @@ def separate_all(conn, ids, now):
 def separated(conn):
     return frozenset(
         frozenset(r) for r in conn.execute("SELECT a, b FROM separated"))
+
+
+# ── waiting for a person ─────────────────────────────────────────────────────
+def proposals(conn, status, owner=None):
+    """Newest shots first: those are the ones somebody still remembers."""
+    rows = [dict(json.loads(r[2]), id=r[0], owner=r[1]) for r in conn.execute(
+        "SELECT id, owner, body FROM proposals WHERE status = ? AND (? IS NULL OR owner = ?)",
+        (status, owner, owner))]
+    return sorted(rows, key=lambda p: -p["photos"][0]["at"])
+
+
+def propose(conn, owner, row, now):
+    """Queue one stack for review. Replaces a pending one it shares photos with, as
+    when a late photo joins a burst. Returns "new", "known" when it was already
+    there, or "busy" when such a stack is approved and about to be written."""
+    ids = {p["id"] for p in row["photos"]}
+    # Takes the write lock before reading, so an approval cannot land in between.
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        old = [(i, s) for i, s, b in conn.execute("SELECT id, status, body FROM proposals")
+               if ids & {p["id"] for p in json.loads(b)["photos"]}]
+        if any(s == "approved" for _, s in old):
+            return "busy"
+        if any(i == row["id"] for i, _ in old):
+            return "known"
+        conn.executemany("DELETE FROM proposals WHERE id = ?", [(i,) for i, _ in old])
+        conn.execute("INSERT INTO proposals (id, owner, body, createdAt) VALUES (?, ?, ?, ?)",
+                     (row["id"], owner, json.dumps(row), int(now)))
+    return "new"
+
+
+def drop(conn, proposal_id):
+    conn.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
+    conn.commit()
+
+
+def decide(conn, owner, approve, wrong, now):
+    """Record a review. Only what is still pending counts: a stack that changed
+    after the page was loaded has a new id, and is shown again."""
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        waiting = {p["id"]: p for p in proposals(conn, "pending", owner)}
+        wrong = [i for i in dict.fromkeys(wrong) if i in waiting]
+        approve = [i for i in dict.fromkeys(approve) if i in waiting and i not in wrong]
+        conn.executemany("UPDATE proposals SET status = 'approved' WHERE id = ?",
+                         [(i,) for i in approve])
+        for i in wrong:
+            ids = sorted(p["id"] for p in waiting[i]["photos"])
+            conn.executemany("INSERT OR IGNORE INTO separated VALUES (?, ?, ?)",
+                             [(a, b, int(now)) for a, b in combinations(ids, 2)])
+            conn.execute("DELETE FROM proposals WHERE id = ?", (i,))
+    return {"approved": len(approve), "wrong": len(wrong)}
+
+
+def unannounced(conn):
+    """{owner: how many pending stacks they have not been told about}"""
+    return dict(conn.execute("SELECT owner, count(*) FROM proposals "
+                             "WHERE status = 'pending' AND notifiedAt = 0 GROUP BY owner"))
+
+
+def announced(conn, owner, now):
+    conn.execute("UPDATE proposals SET notifiedAt = ? WHERE owner = ? AND notifiedAt = 0",
+                 (int(now), owner))
+    conn.commit()
+
+
+def token_for(conn, owner):
+    conn.execute("INSERT OR IGNORE INTO links VALUES (?, ?)", (owner, secrets.token_urlsafe(24)))
+    conn.commit()
+    return conn.execute("SELECT token FROM links WHERE owner = ?", (owner,)).fetchone()[0]
+
+
+def owner_of(conn, token):
+    row = conn.execute("SELECT owner FROM links WHERE token = ?", (token,)).fetchone()
+    return row[0] if row else None

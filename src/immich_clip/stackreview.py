@@ -1,7 +1,8 @@
-"""One HTML file showing every proposed stack, for a person to judge.
+"""The page showing proposed stacks, for a person to judge.
 
-Self-contained, thumbnails included, so it opens anywhere and needs no server. It
-holds real photos: it is written readable by its owner only.
+Two uses, one look. `save` writes a self-contained file, thumbnails included, that
+opens anywhere and ends in a command to copy. `page` is what the review server
+sends, and its button records the decision itself.
 """
 
 import base64
@@ -12,74 +13,155 @@ from datetime import datetime, timezone
 from .stackgroup import group_id
 
 PAGE = """<!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Proposed stacks</title>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo stacks to review</title>
 <style>
-:root{color-scheme:light dark;--line:#8884;--bad:#d33}
-body{font:15px/1.45 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:20px 20px 90px}
+:root{color-scheme:light dark;--line:#8884;--bad:#c62828;--go:#1f6fd0}
+*{box-sizing:border-box}
+body{font:16px/1.45 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:16px 16px 130px}
+h1{font-size:22px;margin:0 0 4px}
+p{margin:0 0 14px}
 section{border-top:1px solid var(--line);padding:14px 0}
 section.wrong .row{opacity:.3}
 header{display:flex;gap:12px;align-items:center;margin-bottom:8px}
-header span{flex:1}
+header span{flex:1;font-size:14px}
 .row{display:flex;gap:8px;overflow-x:auto}
 figure{margin:0;flex:none}
-img{height:230px;display:block;border-radius:6px}
+img{height:min(230px,42vw);min-width:90px;display:block;border-radius:6px;background:#8882}
 figcaption{font-size:13px;opacity:.75;padding-top:3px}
-.cover img{outline:3px solid #2a7de1;outline-offset:-3px}
-button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
+.cover img{outline:3px solid var(--go);outline-offset:-3px}
+button{font:inherit;min-height:44px;padding:6px 16px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
 section.wrong button{background:var(--bad);color:#fff}
-footer{position:fixed;inset:auto 0 0;padding:12px 20px;background:Canvas;border-top:1px solid var(--line)}
+#go{background:var(--go);color:#fff;border:0;width:100%;font-weight:600}
+#go:disabled{opacity:.5}
+footer{position:fixed;inset:auto 0 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:Canvas;border-top:1px solid var(--line)}
 code{font-size:13px;user-select:all;word-break:break-all;display:block;max-height:80px;overflow:auto}
 </style>
-<h1>__COUNT__ proposed stacks</h1>
-<p>The outlined photo would be the cover. Nothing has been written to Immich.
-Mark the stacks that mix different shots.</p>
-__SECTIONS__
-<footer><b id="n">0 marked wrong</b><code id="cmd"></code></footer>
+__BODY__
 <script>
+for (const t of document.querySelectorAll("time"))
+  t.textContent = new Date(t.dateTime).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+const all = [...document.querySelectorAll("section")];
+const wrong = () => all.filter(s => s.classList.contains("wrong"));
 document.addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b) return;
-  const wrong = b.closest("section").classList.toggle("wrong");
-  b.textContent = wrong ? "Marked wrong" : "Wrong";
-  b.setAttribute("aria-pressed", wrong);
-  const ids = [...document.querySelectorAll("section.wrong")].map(s => s.dataset.ids);
+  const b = e.target.closest("section button"); if (!b) return;
+  const on = b.closest("section").classList.toggle("wrong");
+  b.textContent = on ? "Marked wrong" : "Wrong";
+  b.setAttribute("aria-pressed", on);
+  update();
+});
+__SCRIPT__
+</script>
+</html>
+"""
+
+FILE_SCRIPT = """
+function update() {
+  const ids = wrong().map(s => s.dataset.ids);
   document.getElementById("n").textContent = ids.length + " marked wrong";
   document.getElementById("cmd").textContent =
     ids.length ? "immich-clip-stack reject " + ids.join(" ") : "";
-});
-</script>
+}
+"""
+
+LIVE_SCRIPT = """
+const go = document.getElementById("go"), note = document.getElementById("note");
+function update() {
+  const w = wrong().length, ok = all.length - w;
+  go.textContent = [ok && `Stack ${ok}`, w && `reject ${w}`].filter(Boolean).join(", ")
+    .replace(/^r/, "R");
+}
+if (go) {
+  update();
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    const bad = new Set(wrong()), id = s => s.dataset.id;
+    try {
+      const r = await fetch(location.href, {method: "POST", body: JSON.stringify(
+        {approve: all.filter(s => !bad.has(s)).map(id), wrong: [...bad].map(id)})});
+      if (!r.ok) throw new Error(r.status);
+      location.reload();
+      scrollTo(0, 0);
+    } catch (e) {
+      note.textContent = "Not saved, try again.";
+      go.disabled = false;
+    }
+  });
+}
 """
 
 
+def row(proposal):
+    """The stored form of a proposal: all a page needs, and no database."""
+    return {"id": group_id([p.id for p in proposal.photos]), "cover": proposal.cover,
+            "replaces": proposal.replaces, "similarity": proposal.similarity,
+            "photos": [{"id": p.id, "at": p.at, "name": p.name} for p in proposal.photos]}
+
+
+def _section(n, s, picture):
+    first = s["photos"][0]["at"]
+    figures = "".join(
+        f'<figure class="{"cover" if p["id"] == s["cover"] else ""}">'
+        f'{picture(p["id"], html.escape(p["name"] or "photo"))}'
+        f'<figcaption>+{p["at"] - first:.1f} s</figcaption></figure>' for p in s["photos"])
+    ids = ",".join(p["id"] for p in s["photos"])
+    return (f'<section data-id="{s["id"]}" data-ids="{ids}"><header><b>#{n}</b><span>'
+            f'<time datetime="{_iso(first)}">{_iso(first)}</time>, {len(s["photos"])} photos, '
+            f'similarity {s["similarity"]:.3f}{", grows a stack" if s["replaces"] else ""}</span>'
+            f'<button type="button" aria-pressed="false">Wrong</button></header>'
+            f'<div class="row">{figures}</div></section>')
+
+
+def _iso(at):
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _fill(body, script):
+    # The script first: the body holds file names, which could spell a placeholder.
+    return PAGE.replace("__SCRIPT__", script).replace("__BODY__", body)
+
+
 def render(proposals, thumbnail):
-    sections = []
-    for n, p in enumerate(proposals, 1):
-        first = p.photos[0].at
-        figures = []
-        for photo in p.photos:
-            try:
-                kind, data = thumbnail(photo.id)
-                src = f"data:{html.escape(kind)};base64,{base64.b64encode(data).decode()}"
-            except Exception:  # noqa: BLE001 - one missing thumbnail is not a reason
-                src = ""       # to lose the page
-            figures.append(
-                f'<figure class="{"cover" if photo.id == p.cover else ""}">'
-                f'<img src="{src}" alt="{html.escape(photo.name or "photo")}">'
-                f'<figcaption>+{photo.at - first:.1f} s</figcaption></figure>')
-        when = datetime.fromtimestamp(first, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        ids = ",".join(x.id for x in p.photos)
-        sections.append(
-            f'<section data-ids="{ids}"><header><b>#{n}</b><span>{when}, '
-            f"{len(p.photos)} photos, similarity {p.similarity:.3f}"
-            f"{', grows a stack' if p.replaces else ''} ({group_id(ids.split(','))})</span>"
-            f'<button aria-pressed="false">Wrong</button></header>'
-            f'<div class="row">{"".join(figures)}</div></section>')
-    return (PAGE.replace("__COUNT__", str(len(proposals)))
-            .replace("__SECTIONS__", "\n".join(sections)))
+    """The file: `thumbnail(id)` gives (content type, bytes)."""
+    def picture(photo, name):
+        try:
+            kind, data = thumbnail(photo)
+            src = f"data:{html.escape(kind)};base64,{base64.b64encode(data).decode()}"
+        except Exception:  # noqa: BLE001 - one missing thumbnail must not lose the page
+            src = ""
+        return f'<img src="{src}" alt="{name}">'
+    sections = "\n".join(_section(n, row(p), picture) for n, p in enumerate(proposals, 1))
+    return _fill(
+        f"<h1>{len(proposals)} proposed stacks</h1>\n"
+        "<p>The outlined photo would be the cover. Nothing has been written to Immich. "
+        f"Mark the stacks that mix different shots.</p>\n{sections}\n"
+        '<footer><b id="n">0 marked wrong</b><code id="cmd"></code></footer>', FILE_SCRIPT)
+
+
+def page(rows, total, token, approved=0):
+    """The served page. Photo addresses are relative, so any prefix in front works."""
+    def picture(photo, name):
+        src = f"{token}/photo/{photo}"
+        return (f'<a href="{src}?size=preview" target="_blank">'
+                f'<img src="{src}" alt="{name}" loading="lazy"></a>')
+    soon = (f"<p>{approved} approved, stacked in Immich within a few minutes.</p>"
+            if approved else "")
+    if not rows:
+        return _fill(f"<h1>Nothing to review</h1>{soon}", LIVE_SCRIPT)
+    more = f" Showing the first {len(rows)}." if total > len(rows) else ""
+    sections = "\n".join(_section(n, r, picture) for n, r in enumerate(rows, 1))
+    return _fill(
+        f"<h1>{total} {'stack' if total == 1 else 'stacks'} to review</h1>{soon}"
+        "<p>The outlined photo is the cover. Mark the stacks that mix different shots, "
+        f"then confirm.{more}</p>\n{sections}\n"
+        '<footer><span id="note" role="status"></span>'
+        '<button id="go" type="button">Stack</button></footer>', LIVE_SCRIPT)
 
 
 def save(path, proposals, thumbnail):
     text = render(proposals, thumbnail)
+    # Real photos: readable by the owner only.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)

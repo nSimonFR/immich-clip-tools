@@ -151,10 +151,10 @@ def delete_stacks(cfg, stack_ids, owner, opener=None):
                        headers(cfg, owner), timeout=120, opener=opener)
 
 
-def thumbnail(cfg, asset_id, owner, opener=None):
-    """(content type, bytes) of the small preview."""
+def thumbnail(cfg, asset_id, owner, opener=None, size="thumbnail"):
+    """(content type, bytes). `size` is Immich's: thumbnail or preview."""
     req = urllib.request.Request(
-        f"{cfg.immich_url}/api/assets/{asset_id}/thumbnail?size=thumbnail",
+        f"{cfg.immich_url}/api/assets/{asset_id}/thumbnail?size={size}",
         headers=headers(cfg, owner))
     with (opener or urllib.request.urlopen)(req, timeout=120) as resp:
         return resp.headers.get("Content-Type") or "image/webp", resp.read()

@@ -36,6 +36,8 @@ DEFAULT_CONFIG_PATHS = (
 )
 DEFAULT_STATE_DIR = "/var/lib/immich-clip"
 
+STACK_MODES = ("off", "review", "auto")
+
 DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.I)
 _MULTIPLIER = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -134,8 +136,9 @@ class Settings:
     apply: bool = False
 
     # ── Auto-stack ───────────────────────────────────────────────────────────
-    #: Off until asked for, separately from the drainer's `apply`.
-    stack_apply: bool = False
+    #: "off" only logs, "review" asks a person first, "auto" writes. Separate from
+    #: the drainer's `apply`.
+    stack_mode: str = "off"
     stack_db: str = ""
     stack_threshold: float = 0.90
     #: The model the threshold was measured with. Similarities do not carry over.
@@ -150,7 +153,21 @@ class Settings:
     #: Whose recent photos the daily catch-up looks at (email or user id).
     stack_owners: tuple = ()
 
+    # ── Review page ──────────────────────────────────────────────────────────
+    #: Its own port, never the sidecar's: this one is meant to be published.
+    review_addr: str = "127.0.0.1"
+    review_port: int = 0
+    #: The address people reach it at, for the link in a notification.
+    review_url: str = ""
+
+    # ── Notifications ────────────────────────────────────────────────────────
+    notify_webhook: str = ""
+    notify_command: tuple = ()
+
     def __post_init__(self):
+        if self.stack_mode not in STACK_MODES:
+            raise ConfigError(f"[stack] mode is {self.stack_mode!r}, not one of "
+                              f"{', '.join(STACK_MODES)}")
         # Derived rather than defaulted, so `state_dir = "/data"` in one line of
         # TOML moves all three.
         if not self.profile_dir:
@@ -292,6 +309,8 @@ def load(path=None, env=None, read_file=read_secret_file):
     sidecar = doc.get("sidecar") or {}
     drain = doc.get("drain") or {}
     stack = doc.get("stack") or {}
+    review = doc.get("review") or {}
+    notify = doc.get("notify") or {}
 
     keys = _keys_from_toml(immich, read_file)
     # An env key wins outright: it is the most specific thing the operator said.
@@ -313,6 +332,17 @@ def load(path=None, env=None, read_file=read_secret_file):
     # lot of copy-pasted compose files already set.
     listen_host = _env(env, "LISTEN_ADDR") or listen_host
     listen_port = _env_int(env, "LISTEN_PORT", listen_port)
+
+    review_listen = _env(env, "IMMICH_CLIP_REVIEW_LISTEN") or review.get("listen") or ""
+    review_host, review_port = (
+        parse_listen(review_listen, default_port=8352) if review_listen else ("127.0.0.1", 0))
+    webhook = _env(env, "IMMICH_CLIP_NOTIFY_WEBHOOK") or notify.get("webhook") or ""
+    webhook_file = _env(env, "IMMICH_CLIP_NOTIFY_WEBHOOK_FILE") or notify.get("webhook_file")
+    if not webhook and webhook_file:
+        webhook = read_file(webhook_file) or ""
+    command = notify.get("command") or ()
+    if isinstance(command, str):
+        raise ConfigError('[notify] command is a list: ["program", "argument"]')
 
     pg = {
         "dbname": _env(env, "IMMICH_PG_DB") or immich.get("db_name") or "immich",
@@ -342,7 +372,7 @@ def load(path=None, env=None, read_file=read_secret_file):
             env, "IMMICH_CLIP_REQUEUE_EVERY", parse_duration(drain.get("requeue_every"), 3600)
         ),
         apply=_env_bool(env, "IMMICH_CLIP_DRAIN_APPLY", bool(drain.get("apply", False))),
-        stack_apply=_env_bool(env, "IMMICH_CLIP_STACK_APPLY", bool(stack.get("apply", False))),
+        stack_mode=_env(env, "IMMICH_CLIP_STACK_MODE") or stack.get("mode") or "off",
         stack_db=_env(env, "IMMICH_CLIP_STACK_DB") or stack.get("db") or "",
         stack_threshold=float(stack.get("threshold", Settings.stack_threshold)),
         stack_calibrated_for=stack.get("calibrated_for") or Settings.stack_calibrated_for,
@@ -352,4 +382,9 @@ def load(path=None, env=None, read_file=read_secret_file):
         stack_quiet=parse_duration(stack.get("quiet"), Settings.stack_quiet),
         stack_batch=int(stack.get("batch", Settings.stack_batch)),
         stack_owners=tuple(stack.get("owners") or ()),
+        review_addr=review_host,
+        review_port=review_port,
+        review_url=(_env(env, "IMMICH_CLIP_REVIEW_URL") or review.get("url") or "").rstrip("/"),
+        notify_webhook=webhook,
+        notify_command=tuple(str(a) for a in command),
     )

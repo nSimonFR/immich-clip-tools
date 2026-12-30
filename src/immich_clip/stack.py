@@ -3,12 +3,14 @@
 
     immich-clip-stack scan --owner me@example.com --since 2026-10-01 --review out.html
     immich-clip-stack scan --owner me@example.com --since 2026-10-01 --apply
+    immich-clip-stack scan --owner me@example.com --since 2026-10-01 --queue --notify
     immich-clip-stack run --apply          # judge what the workflow step noted
     immich-clip-stack undo --all           # take back every stack this tool made
     immich-clip-stack reject ID,ID,...     # these are not the same shot, ever
 
 Everything is a dry run without --apply, and a dry run works on an in-memory copy
-of the state, so it leaves no trace.
+of the state, so it leaves no trace. In between, `--queue` (or [stack] mode =
+"review") puts the stacks on the review page, and `run` writes the approved ones.
 
 An upload cannot be judged when it arrives: the rest of the burst may still be on
 the phone, and the embedding is computed later. So the workflow step only notes
@@ -32,7 +34,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import combinations
 
-from . import api, schema, stackreview, stackstate
+from . import api, notify, reviewserver, schema, stackreview, stackstate
 from .config import load
 from .drain import maybe_requeue_embeddings
 from .logs import logger
@@ -302,6 +304,80 @@ def write_all(cfg, state, cur, owner, proposals, now, opener=None, log=log):
     return written, later, False
 
 
+def settle_reviews(cfg, state, cur, now, opener=None, log=log):
+    """Write what a person approved. Returns how many Immich refused.
+
+    A stack whose photos changed since it was proposed is dropped, approved or not,
+    and its photos are judged again: the answer was about a different stack.
+    """
+    queued = stackstate.proposals(state, "pending") + stackstate.proposals(state, "approved")
+    if not queued:
+        return 0
+    where = current(cur, {p["id"] for q in queued for p in q["photos"]})
+
+    def drop(q, why):
+        stackstate.drop(state, q["id"])
+        stackstate.arrive(state, [p["id"] for p in q["photos"]], now)
+        log(f"review {q['id']}: {why}, looking again")
+
+    def changed(q):
+        return any(where.get(p["id"]) not in ("", q["replaces"]) for p in q["photos"])
+
+    for q in stackstate.proposals(state, "pending"):
+        if changed(q):
+            drop(q, "photos changed")
+    in_flight = {a for p in stackstate.planned(state) for a in p["members"]}
+    refused = 0
+    for q in stackstate.proposals(state, "approved")[:cfg.stack_batch]:
+        if any(p["id"] in in_flight for p in q["photos"]):
+            continue
+        if changed(q):
+            drop(q, "photos changed")
+            continue
+        p = Proposal([Photo(id=x["id"], at=x["at"], stack=where[x["id"]]) for x in q["photos"]],
+                     q["cover"], q["replaces"], q["similarity"])
+        try:
+            stack_id = write(cfg, state, cur, q["owner"], p, now, opener=opener)
+        except Refused as e:
+            stackstate.drop(state, q["id"])
+            refused += 1
+            log(f"approved stack {q['id']} NOT written: {e}")
+            continue
+        except Exception as e:  # noqa: BLE001 - still approved, so tried next pass
+            log(f"Immich did not answer, stopping this pass: {e}")
+            break
+        if stack_id is None:
+            drop(q, "photos changed")
+            continue
+        stackstate.drop(state, q["id"])
+        log(f"stack {stack_id}: {len(p.photos)} photos, approved")
+    return refused
+
+
+def announce(cfg, state, now, opener=None, send=notify.send, log=log):
+    """One message per owner with stacks they have not heard of. Returns failures."""
+    failed = 0
+    for owner, new in sorted(stackstate.unannounced(state).items()):
+        if not notify.configured(cfg):
+            log(f"{new} new stacks to review, and no [notify] to say so")
+            continue
+        total = len(stackstate.proposals(state, "pending", owner))
+        body = f"{total} burst{'' if total == 1 else 's'} to review"
+        if new < total:
+            body += f", {new} new"
+        try:
+            send(cfg, {"event": "stacks_to_review", "title": "Photo stacks", "body": body,
+                       "url": reviewserver.link(cfg, state, owner),
+                       "owner": owner, "count": total}, opener=opener)
+        except Exception as e:  # noqa: BLE001 - not marked as told, so tried again
+            log(f"could not notify: {e}")
+            failed += 1
+            continue
+        stackstate.announced(state, owner, now)
+        log(f"notified: {body}")
+    return failed
+
+
 def check_model(cfg, opener=None):
     """A threshold measured on one CLIP model means nothing on another."""
     live = api.clip_model(cfg, opener=opener)
@@ -314,7 +390,7 @@ def check_model(cfg, opener=None):
 
 # ── commands ─────────────────────────────────────────────────────────────────
 def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
-         now=None, opener=None, log=log, out=print):
+         now=None, opener=None, log=log, out=print, queue=False):
     """Judge a stretch of the past."""
     now = time.time() if now is None else now
     owner_id, email = find_owner(cur, owner)
@@ -335,6 +411,12 @@ def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
     if review:
         stackreview.save(review, proposals, lambda i: api.thumbnail(cfg, i, email, opener))
         out(f"  review page: {review} (contains your photos)")
+    if queue and not apply:
+        check_model(cfg, opener)
+        new = [stackstate.propose(state, email, stackreview.row(p), now)
+               for p in proposals].count("new")
+        out(f"  {new} stacks added to the review page")
+        return 0
     if not apply:
         out("  dry run, nothing written")
         return 0
@@ -350,7 +432,8 @@ def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
     return 0
 
 
-def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None, log=log):
+def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None, log=log,
+             review=False):
     """Judge what arrived. With `recent_days`, first re-note recent uploads, which
     catches anything the workflow step missed."""
     now = time.time() if now is None else now
@@ -369,10 +452,11 @@ def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None,
     # Before the early exit: an undone stack has to be learned while Immich still
     # has its photos where the person left them, not at the next upload.
     reconcile(state, cur, now, log=log)
+    refused = settle_reviews(cfg, state, cur, now, opener, log) if apply or review else 0
     asked = stackstate.due(state, now, ARRIVALS_PER_PASS)
     if not asked:
         log("nothing to look at")
-        return 0
+        return 1 if refused else 0
     cur.execute(
         'SELECT a.id, a."ownerId", u.email, extract(epoch FROM a."fileCreatedAt") '
         'FROM asset a JOIN "user" u ON u.id = a."ownerId" '
@@ -399,6 +483,15 @@ def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None,
                 model_ok = True
             written, later, _ = write_all(cfg, state, cur, email, proposals, now, opener, log)
             total += written
+        elif proposals and review:
+            if not model_ok:
+                check_model(cfg, opener)
+                model_ok = True
+            for p in proposals:
+                got = stackstate.propose(state, email, stackreview.row(p), now)
+                total += got == "new"
+                if got == "busy":
+                    later |= {x.id for x in p.photos}
         elif proposals:
             total += len(proposals)
             later = {p.id for x in proposals for p in x.photos}
@@ -412,10 +505,10 @@ def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None,
         stackstate.done(state, only - held - settling - later)
     if recent_days and waiting:
         # Only on the daily pass: this asks Immich a question, which wakes it.
-        log(maybe_requeue_embeddings(cfg.with_(apply=apply), sorted(waiting), now, opener))
-    log(f"{total} stacks {'written' if apply else 'proposed (dry run)'}, "
-        f"{stackstate.waiting(state)} photos still to judge")
-    return 0
+        log(maybe_requeue_embeddings(cfg.with_(apply=apply or review), sorted(waiting), now, opener))
+    did = "written" if apply else "to review" if review else "proposed (dry run)"
+    log(f"{total} stacks {did}, {stackstate.waiting(state)} photos still to judge")
+    return 1 if refused else 0
 
 
 def windows(times, margin):
@@ -510,9 +603,14 @@ def parse_args(argv):
     s.add_argument("--limit", type=int, default=0, help="keep the first N stacks")
     s.add_argument("--review", default="", metavar="FILE.html",
                    help="write a page showing every proposed stack")
+    s.add_argument("--queue", action="store_true",
+                   help="put the stacks on the review page instead of writing them")
     r = command("run", "judge what the workflow step noted")
     r.add_argument("--recent-days", type=int, default=0,
                    help="also look at everything uploaded in the last N days")
+    for p in (s, r):
+        p.add_argument("--notify", action="store_true",
+                       help="then tell people about stacks waiting for their review")
     u = command("undo", "take back stacks this tool made")
     which = u.add_mutually_exclusive_group(required=True)
     which.add_argument("--all", action="store_true")
@@ -536,9 +634,11 @@ def main(argv=None, env=None, connect=None, opener=None):
         return 0
     # Only the timer's command takes its default from the configuration: a scan or
     # an undo typed by hand writes when told to, never because a file said so.
-    apply = args.apply or (args.command == "run" and cfg.stack_apply)
-    apply = apply and not args.dry_run
-    if apply and not cfg.keys:
+    mode = ("off" if args.dry_run else "auto" if args.apply
+            else cfg.stack_mode if args.command == "run"
+            else "review" if getattr(args, "queue", False) else "off")
+    apply, review = mode == "auto", mode == "review"
+    if (apply or review) and not cfg.keys:
         raise SystemExit("no Immich API key — set IMMICH_API_KEY, or [[immich.keys]]")
     conn = (connect or connect_pg)(cfg)
     try:
@@ -546,15 +646,20 @@ def main(argv=None, env=None, connect=None, opener=None):
         cur = conn.cursor()
         if cfg.check_schema:
             schema.check(cur, schema.STACK_REQUIRED)
-        with open_state(cfg, apply) as state:
+        with open_state(cfg, apply or review) as state:
             if args.command == "scan":
                 until = time.time() if args.until is None else args.until
-                return scan(cfg, state, cur, args.owner, args.since, until, apply,
-                            args.review, args.limit, opener=opener)
-            if args.command == "undo":
+                code = scan(cfg, state, cur, args.owner, args.since, until, apply,
+                            args.review, args.limit, opener=opener, queue=review)
+            elif args.command == "undo":
                 return undo(cfg, state, cur, None if args.all else args.stack,
                             args.again, apply, opener=opener)
-            return run_once(cfg, state, cur, apply, args.recent_days, opener=opener)
+            else:
+                code = run_once(cfg, state, cur, apply, args.recent_days, opener=opener,
+                                review=review)
+            if args.notify and review and announce(cfg, state, time.time(), opener):
+                code = 1
+            return code
     finally:
         conn.close()
 

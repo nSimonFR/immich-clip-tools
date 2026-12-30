@@ -4,11 +4,12 @@ Each test takes its photos in its own year, so none of them sees another's.
 """
 
 import itertools
+import json
 import time
 
 import pytest
 
-from immich_clip import stack, stackstate
+from immich_clip import reviewserver, stack, stackstate
 from test_end_to_end import EAST, NORTH
 
 YEARS = itertools.count(1980)
@@ -77,6 +78,25 @@ def test_a_burst_becomes_one_stack(burst, run, cur):
     run([a, b, c])
     assert stack_of(cur, a) and stack_of(cur, a) == stack_of(cur, b) == stack_of(cur, c)
     assert cover_of(cur, stack_of(cur, a)) == a
+
+
+def test_review_page_shows_real_thumbnails_and_an_approval_makes_the_stack(
+        burst, cfg, state, cur):
+    a, b = burst(0, 1)
+    now = time.time()
+    stackstate.arrive(state, [a, b], now)
+    assert stack.run_once(cfg, state, cur, review=True, now=now) == 0
+    assert stack_of(cur, a) is None
+    [p] = stackstate.proposals(state, "pending")
+    path = f"/r/{stackstate.token_for(state, p['owner'])}"
+    for size in ("thumbnail", "preview"):
+        code, kind, data = reviewserver.answer(
+            cfg, "GET", f"{path}/photo/{a}?size={size}", state=state)
+        assert code == 200 and kind.startswith("image/") and data
+    reviewserver.answer(cfg, "POST", path, json.dumps({"approve": [p["id"]]}).encode(),
+                        state=state)
+    assert stack.run_once(cfg, state, cur, review=True, now=now) == 0
+    assert stack_of(cur, a) == stack_of(cur, b) is not None
 
 
 def test_a_different_photo_in_the_same_seconds_stays_out(burst, run, cur):
