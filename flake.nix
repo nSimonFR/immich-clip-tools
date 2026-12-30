@@ -40,6 +40,49 @@
         checks = {
           unit = immich-clip-filter;
           plugin = immich-clip-plugin;
+          # The file the module writes, read back by the program that uses it.
+          module-config = pkgs.runCommand "module-config" {
+            nativeBuildInputs = [ (pkgs.python3.withPackages (_: [ ])) ];
+            # Not nixosSystem: with these stubs it also evaluates on a Mac.
+            IMMICH_CLIP_CONFIG = (nixpkgs.lib.evalModules {
+              specialArgs = { inherit pkgs; };
+              modules = [
+                self.nixosModules.default
+                {
+                  options =
+                    let any = nixpkgs.lib.mkOption { type = nixpkgs.lib.types.anything; };
+                    in {
+                      systemd = any;
+                      environment = any;
+                      assertions = any;
+                      services.immich.environment = any;
+                    };
+                }
+                {
+                  services.immich-clip-filter = {
+                    enable = true;
+                    keyFile = "/key";
+                    clipModel = "m";
+                    autoStack = {
+                      enable = true;
+                      mode = "review";
+                      review.url = "https://h";
+                      notify.command = [ "tell" ];
+                      notify.webhookFile = "/hook";
+                    };
+                  };
+                }
+              ];
+            }).config.systemd.services.immich-clip-filter.environment.IMMICH_CLIP_CONFIG;
+          } ''
+            grep -q 'webhook_file = "/hook"' "$IMMICH_CLIP_CONFIG"
+            PYTHONPATH=${./src} python3 -c '
+            from immich_clip.config import load
+            c = load()
+            got = (c.stack_mode, c.review_port, c.review_url, c.notify_command)
+            assert got == ("review", 8352, "https://h", ("tell",)), got'
+            touch $out
+          '';
         };
 
         devShells.default = pkgs.mkShell {
