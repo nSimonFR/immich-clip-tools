@@ -3,9 +3,9 @@ requires = [ "setuptools>=68" ]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "immich-clip-filter"
+name = "immich-clip-tools"
 version = "1.0.0"
-description = "Content-based auto-filing for Immich: a CLIP filter step for Workflows"
+description = "Tools for Immich built on the CLIP embeddings it already computes"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -24,8 +24,8 @@ test = [ "pytest>=7" ]
 integration = [ "pytest>=7", "psycopg2-binary>=2.9" ]
 
 [project.urls]
-Homepage = "https://github.com/nSimonFR/immich-clip-filter"
-Issues = "https://github.com/nSimonFR/immich-clip-filter/issues"
+Homepage = "https://github.com/nSimonFR/immich-clip-tools"
+Issues = "https://github.com/nSimonFR/immich-clip-tools/issues"
 
 [project.scripts]
 immich-clip-filter = "immich_clip.sidecar:main"

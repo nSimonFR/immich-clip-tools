@@ -1,4 +1,4 @@
-// immich-clip-filter — a CLIP content filter step for Immich Workflows.
+// immich-clip-tools — CLIP-based steps for Immich Workflows.
 //
 // Immich 3.1's core plugin can filter on filename, EXIF, type, date and
 // location, but not on what is actually IN the picture. This adds that step, so

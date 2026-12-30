@@ -31,12 +31,13 @@ role** is a good idea and works.
 
 | Immich | status | notes |
 |---|---|---|
+| **4.0.1** | what CI runs against | the integration and contract suites run on this version |
 | **3.1.0** | tested in production, **and the contract suite runs green against it** | the reference deployment; every quirk below was measured here |
 | 3.0.x | expected to work, untested | same major, same Workflows engine |
 | < 3.0 | **unsupported** | no Workflows engine — there is no step to add |
 
-The integration harness pins `v3.1.0` and the images upstream's own compose pairs
-with it (`valkey:9`, `ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0`).
+The integration harness pins `v4.0.1` and the images upstream's own compose pairs
+with it (`valkey:9`, `ghcr.io/immich-app/postgres:19-vectorchord1.5.0`).
 
 ### What the contract suite actually checks
 

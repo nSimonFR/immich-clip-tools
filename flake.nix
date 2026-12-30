@@ -1,5 +1,5 @@
 {
-  description = "Content-based auto-filing for Immich: a CLIP filter step for Workflows";
+  description = "Tools for Immich built on the CLIP embeddings it already computes";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -29,6 +29,8 @@
       {
         packages = {
           default = immich-clip-filter;
+          immich-clip-tools = immich-clip-filter;
+          # The name before the rename; nix/module.nix and consumers still use it.
           inherit immich-clip-filter immich-clip-plugin;
         };
 

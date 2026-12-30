@@ -229,8 +229,18 @@ def handle(cfg, req, classify_fn=None, queue_conn=None, add_assets=None, now=Non
     return result
 
 
+def routes(cfg, handle_fn=None):
+    """path -> handler. Each feature answers on its own path.
+
+    `/` stays an alias of `/classify`: the step's sidecar URL is a free-text box,
+    and every path used to be a classify.
+    """
+    classify_route = handle_fn or (lambda req: handle(cfg, req))
+    return {"/classify": classify_route, "/": classify_route}
+
+
 def make_handler(cfg, handle_fn=None, log=log):
-    do_handle = handle_fn or (lambda req: handle(cfg, req))
+    table = routes(cfg, handle_fn)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -247,6 +257,11 @@ def make_handler(cfg, handle_fn=None, log=log):
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(n)
+            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            do_handle = table.get(path)
+            if do_handle is None:
+                log(f"no such route: {path[:60]}")
+                return self._reply(404, no(f"no such route {path[:60]!r}"))
             try:
                 req = json.loads(raw or b"{}")
             except ValueError:
