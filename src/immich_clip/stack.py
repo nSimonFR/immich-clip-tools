@@ -250,7 +250,9 @@ def write(cfg, state, cur, owner, proposal, now, opener=None):
     if current(cur, ids) != {p.id: p.stack for p in proposal.photos}:
         return None
     if proposal.replaces:
-        if covers(cur, [proposal.replaces]).get(proposal.replaces) != proposal.cover:
+        # The old cover, not the new one: a person may have picked another.
+        old = stackstate.ours(state).get(proposal.replaces)
+        if not old or covers(cur, [proposal.replaces]).get(proposal.replaces) != old["cover"]:
             return None
         if not members_of(cur, [proposal.replaces]).get(proposal.replaces, set()) <= set(ids):
             return None

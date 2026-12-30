@@ -23,7 +23,11 @@ body{font:16px/1.45 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:
 h1{font-size:22px;margin:0 0 4px}
 p{margin:0 0 14px}
 section{border-top:1px solid var(--line);padding:14px 0}
-section.wrong .row{opacity:.3}
+section.wrong .row{opacity:.3;pointer-events:none}
+figure.out img{opacity:.25}
+figure.out .pick,.cover .pick{visibility:hidden}
+.tools{display:flex;gap:6px;padding-top:4px}
+.tools button{font-size:14px;padding:6px 10px}
 header{display:flex;gap:12px;align-items:center;margin-bottom:8px}
 header span{flex:1;font-size:14px}
 .row{display:flex;gap:8px;overflow-x:auto}
@@ -32,7 +36,7 @@ img{height:min(230px,42vw);min-width:90px;display:block;border-radius:6px;backgr
 figcaption{font-size:13px;opacity:.75;padding-top:3px}
 .cover img{outline:3px solid var(--go);outline-offset:-3px}
 button{font:inherit;min-height:44px;padding:6px 16px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
-section.wrong button{background:var(--bad);color:#fff}
+section.wrong header button{background:var(--bad);color:#fff}
 #go{background:var(--go);color:#fff;border:0;width:100%;font-weight:600}
 #go:disabled{opacity:.5}
 footer{position:fixed;inset:auto 0 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:Canvas;border-top:1px solid var(--line)}
@@ -45,7 +49,7 @@ for (const t of document.querySelectorAll("time"))
 const all = [...document.querySelectorAll("section")];
 const wrong = () => all.filter(s => s.classList.contains("wrong"));
 document.addEventListener("click", e => {
-  const b = e.target.closest("section button"); if (!b) return;
+  const b = e.target.closest("section header button"); if (!b) return;
   const on = b.closest("section").classList.toggle("wrong");
   b.textContent = on ? "Marked wrong" : "Wrong";
   b.setAttribute("aria-pressed", on);
@@ -67,7 +71,29 @@ function update() {
 
 LIVE_SCRIPT = """
 const go = document.getElementById("go"), note = document.getElementById("note");
+const photos = s => [...s.querySelectorAll("figure")];
+const outs = s => photos(s).filter(f => f.classList.contains("out"));
+document.addEventListener("click", e => {
+  const b = e.target.closest(".tools button"); if (!b) return;
+  const f = b.closest("figure"), s = f.closest("section");
+  if (b.classList.contains("pick")) {
+    photos(s).forEach(x => x.classList.toggle("cover", x === f));
+  } else {
+    if (!f.classList.contains("out") && photos(s).length - outs(s).length <= 2) {
+      note.textContent = "A stack needs two photos. Use Wrong instead."; return;
+    }
+    b.textContent = f.classList.toggle("out") ? "Put back" : "Take out";
+    if (f.classList.contains("out") && f.classList.contains("cover")) {
+      f.classList.remove("cover");
+      photos(s).find(x => !x.classList.contains("out")).classList.add("cover");
+    }
+  }
+  note.textContent = "";
+});
+const edit = s => ({cover: s.querySelector(".cover").dataset.photo,
+                    remove: outs(s).map(f => f.dataset.photo)});
 function update() {
+  note && (note.textContent = "");
   const w = wrong().length, ok = all.length - w;
   go.textContent = [ok && `Stack ${ok}`, w && `reject ${w}`].filter(Boolean).join(", ")
     .replace(/^r/, "R");
@@ -79,7 +105,8 @@ if (go) {
     const bad = new Set(wrong()), id = s => s.dataset.id;
     try {
       const r = await fetch(location.href, {method: "POST", body: JSON.stringify(
-        {approve: all.filter(s => !bad.has(s)).map(id), wrong: [...bad].map(id)})});
+        {approve: all.filter(s => !bad.has(s)).map(id), wrong: [...bad].map(id),
+         edits: Object.fromEntries(all.filter(s => !bad.has(s)).map(s => [id(s), edit(s)]))})});
       if (!r.ok) throw new Error(r.status);
       location.reload();
       scrollTo(0, 0);
@@ -99,12 +126,12 @@ def row(proposal):
             "photos": [{"id": p.id, "at": p.at, "name": p.name} for p in proposal.photos]}
 
 
-def _section(n, s, picture):
+def _section(n, s, picture, tools=""):
     first = s["photos"][0]["at"]
     figures = "".join(
-        f'<figure class="{"cover" if p["id"] == s["cover"] else ""}">'
+        f'<figure data-photo="{p["id"]}" class="{"cover" if p["id"] == s["cover"] else ""}">'
         f'{picture(p["id"], html.escape(p["name"] or "photo"))}'
-        f'<figcaption>+{p["at"] - first:.1f} s</figcaption></figure>' for p in s["photos"])
+        f'<figcaption>+{p["at"] - first:.1f} s</figcaption>{tools}</figure>' for p in s["photos"])
     ids = ",".join(p["id"] for p in s["photos"])
     return (f'<section data-id="{s["id"]}" data-ids="{ids}"><header><b>#{n}</b><span>'
             f'<time datetime="{_iso(first)}">{_iso(first)}</time>, {len(s["photos"])} photos, '
@@ -150,11 +177,15 @@ def page(rows, total, token, approved=0):
     if not rows:
         return _fill(f"<h1>Nothing to review</h1>{soon}", LIVE_SCRIPT)
     more = f" Showing the first {len(rows)}." if total > len(rows) else ""
-    sections = "\n".join(_section(n, r, picture) for n, r in enumerate(rows, 1))
+    pick = '<button type="button" class="pick">Make cover</button>'
+    sections = "\n".join(
+        _section(n, r, picture, f'<div class="tools">{pick}' + (
+            "" if r["replaces"] else '<button type="button">Take out</button>') + "</div>")
+        for n, r in enumerate(rows, 1))
     return _fill(
         f"<h1>{total} {'stack' if total == 1 else 'stacks'} to review</h1>{soon}"
-        "<p>The outlined photo is the cover. Mark the stacks that mix different shots, "
-        f"then confirm.{more}</p>\n{sections}\n"
+        "<p>The outlined photo is the cover. Pick another, take out photos that do not "
+        f"belong, or mark the whole stack wrong. Then confirm.{more}</p>\n{sections}\n"
         '<footer><span id="note" role="status"></span>'
         '<button id="go" type="button">Stack</button></footer>', LIVE_SCRIPT)
 
