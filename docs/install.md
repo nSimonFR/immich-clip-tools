@@ -39,8 +39,8 @@ checks before it will let the call out at all. So it has to be built for *your*
 deployment.
 
 ```bash
-git clone https://github.com/nSimonFR/immich-clip-filter
-cd immich-clip-filter
+git clone https://github.com/nSimonFR/immich-clip-tools
+cd immich-clip-tools
 SIDECAR_URL=http://immich-clip-filter:8351/classify ./plugin/build.sh dist/plugins
 ```
 
@@ -84,7 +84,7 @@ skip it.
 
 ```nix
 {
-  inputs.immich-clip-filter.url = "github:nSimonFR/immich-clip-filter";
+  inputs.immich-clip-filter.url = "github:nSimonFR/immich-clip-tools";
 
   # in your host config:
   imports = [ inputs.immich-clip-filter.nixosModules.default ];
@@ -108,7 +108,7 @@ timer.
 ## Bare Python
 
 ```bash
-pip install immich-clip-filter
+pip install immich-clip-tools
 cp config.example.toml /etc/immich-clip/config.toml && $EDITOR /etc/immich-clip/config.toml
 immich-clip-doctor
 immich-clip-sidecar

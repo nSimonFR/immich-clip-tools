@@ -1,7 +1,7 @@
 # Publish the sidecar image to GHCR.
 #
 # This exists because the docs were writing cheques the repo could not cash:
-# docker/docker-compose.yml referenced ghcr.io/nsimonfr/immich-clip-filter:latest
+# docker/docker-compose.yml referenced ghcr.io/nsimonfr/immich-clip-tools:latest
 # and README's quickstart said `docker compose up -d immich-clip-filter`, but
 # nothing ever built or pushed that image — a reader following the documented
 # primary install path would have got a pull failure on the first command.
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/immich-clip-filter
+  IMAGE: ghcr.io/${{ github.repository_owner }}/immich-clip-tools
 
 jobs:
   unit:

@@ -22,7 +22,7 @@ services:
     # Published from main by .github/workflows/publish.yml (amd64 + arm64) once
     # the unit suite is green. If you are ahead of the first publish, or want your
     # own build, swap the two lines below.
-    image: ghcr.io/nsimonfr/immich-clip-filter:latest
+    image: ghcr.io/nsimonfr/immich-clip-tools:latest
     # build: { context: ., dockerfile: docker/Dockerfile }
     restart: always
     depends_on:
@@ -50,7 +50,7 @@ services:
   # A container cannot hold a cron, so this is a loop with a sleep; if you already
   # run a scheduler, drop this service and call `immich-clip-drain` from it.
   immich-clip-drain:
-    image: ghcr.io/nsimonfr/immich-clip-filter:latest
+    image: ghcr.io/nsimonfr/immich-clip-tools:latest
     restart: always
     depends_on: [immich-clip-filter]
     environment:

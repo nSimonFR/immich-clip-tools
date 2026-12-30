@@ -1,7 +1,7 @@
 { lib, python3Packages }:
 
 python3Packages.buildPythonPackage {
-  pname = "immich-clip-filter";
+  pname = "immich-clip-tools";
   version = "1.0.0";
   format = "pyproject";
 
@@ -53,8 +53,8 @@ python3Packages.buildPythonPackage {
   ];
 
   meta = {
-    description = "Content-based auto-filing for Immich, using the CLIP embeddings it already computes";
-    homepage = "https://github.com/nSimonFR/immich-clip-filter";
+    description = "Tools for Immich built on the CLIP embeddings it already computes";
+    homepage = "https://github.com/nSimonFR/immich-clip-tools";
     license = lib.licenses.mit;
     mainProgram = "immich-clip-sidecar";
   };

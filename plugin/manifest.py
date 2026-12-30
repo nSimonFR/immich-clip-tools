@@ -10,7 +10,8 @@ they are implemented.
    it matches). A rebuilt wasm under an unchanged manifest is silently ignored and
    the old bytes keep running. So the manifest MUST change whenever the sources do.
 
-⚠️ 2. The obvious way to do that — bump `version` — does not work. The `plugin`
+⚠️ 2. The obvious way to do that — bump `version` — does not work on Immich 3.x
+   (4.0 upserts on `name` alone, but the workaround is right on both). The `plugin`
    table carries BOTH `plugin_name_version_uq UNIQUE (name, version)` and
    `plugin_name_uq UNIQUE (name)`, while the upsert only declares
    `onConflict(['name','version'])`. A new version is therefore an INSERT that
@@ -49,144 +50,148 @@ def source_hash(paths):
     return h.hexdigest()[:8]
 
 
+def clip_filter_method(sidecar_url, host):
+    return {
+        "name": "clipFilter",
+        "title": "Filter by content (CLIP)",
+        "description": (
+            "Add the asset to an album when it looks like the examples in "
+            "another album (or a named profile), and halt the workflow "
+            "otherwise."
+        ),
+        "types": ["AssetV1"],
+        # Needed for httpRequest; without it the host hands the plugin a
+        # stub that throws, and the method loads into the worker pool
+        # instead.
+        "hostFunctions": True,
+        # The host checks the request URL's hostname against this before
+        # making the call, so it has to track the sidecar URL.
+        "allowedHosts": [host],
+        "uiHints": ["Filter"],
+        "schema": {
+            "type": "object",
+            # Not `profile`: a rule may name a seed album instead.
+            "required": ["threshold"],
+            # ⚠️ Nested schema properties REQUIRE title and description —
+            # in dtos/json-schema.dto.js only the top level makes them
+            # optional, so omitting them on a property fails zod
+            # validation and the plugin is skipped with a bare
+            # `Invalid plugin manifest` warning rather than an error.
+            "properties": {
+                "seedAlbum": {
+                    "type": "string",
+                    "title": "Learn from this album",
+                    "description": (
+                        "Name of an Immich album holding example photos. The "
+                        "rule is built from its members LIVE, so adding photos "
+                        "to that album sharpens it immediately — nothing to "
+                        "rebuild, and no shell needed. Leave empty to use a "
+                        "named profile instead."
+                    ),
+                    "default": "",
+                },
+                "scoring": {
+                    "type": "string",
+                    "title": "How to compare",
+                    "enum": ["nearest", "centroid"],
+                    "description": (
+                        "nearest: closest single example — right when the "
+                        "examples share a THEME but not a subject (food). "
+                        "centroid: their average — right when they all show "
+                        "the SAME thing in different places (one toy). "
+                        "Thresholds do not carry between the two."
+                    ),
+                    "default": "nearest",
+                },
+                "profile": {
+                    "type": "string",
+                    "title": "Profile (alternative to the album above)",
+                    "description": (
+                        "Name of a profile built with immich-clip-profile. "
+                        "Needed only for text-prompt rules or hand-picked "
+                        "seed sets; ignored when an album is given."
+                    ),
+                    "default": "",
+                },
+                "threshold": {
+                    "type": "number",
+                    "title": "Maximum cosine distance",
+                    "description": (
+                        "Lower is stricter. Calibrate with "
+                        "`immich-clip-backfill` before trusting a value."
+                    ),
+                    "default": 0.28,
+                    "minimum": 0,
+                    "maximum": 2,
+                    "precision": 0.01,
+                },
+                "waitSec": {
+                    "type": "integer",
+                    "title": "Seconds to wait for the embedding",
+                    "description": (
+                        "A freshly uploaded asset is not embedded yet. Past "
+                        "this, the asset is parked on the pending queue and "
+                        "filed later by immich-clip-drain — it is not lost."
+                    ),
+                    "default": 60,
+                    "minimum": 0,
+                    "maximum": 120,
+                },
+                "sidecar": {
+                    "type": "string",
+                    "title": "Sidecar URL",
+                    "description": (
+                        "Where immich-clip-filter listens. Its hostname must "
+                        "match allowedHosts in the plugin manifest, so "
+                        "changing it means rebuilding the plugin."
+                    ),
+                    "default": sidecar_url,
+                },
+                "albumIds": {
+                    "type": "string",
+                    "array": True,
+                    "title": "Albums to file matches into",
+                    "description": (
+                        "Done by this step rather than by chaining "
+                        "assetAddToAlbums, because Immich runs workflow steps "
+                        "in an unordered query — a later action step is not "
+                        "reliably later. Leave empty to use this purely as a "
+                        "filter."
+                    ),
+                },
+                "assetTypes": {
+                    "type": "string",
+                    "array": True,
+                    "title": "Asset types to consider",
+                    "description": (
+                        "Checked here for the same ordering reason. Videos "
+                        "carry no CLIP embedding, so letting one through "
+                        "would only burn the full wait before concluding "
+                        "nothing."
+                    ),
+                    "default": ["IMAGE"],
+                },
+            },
+        },
+    }
+
+
 def build(sidecar_url, plugin_name, build_id):
     host = urlparse(sidecar_url).hostname or "127.0.0.1"
     return {
         "name": plugin_name,
         "version": MANIFEST_VERSION,
-        "title": "CLIP content filter",
+        "title": "CLIP tools",
         # The `build` suffix is what makes the manifest hash track the sources —
         # see the header. Not cosmetic; do not remove it.
         "description": (
-            "Filter workflow assets by what is in the picture, using the CLIP "
-            f"embeddings Immich already computes. (build {build_id})"
+            "Workflow steps built on the CLIP embeddings Immich already "
+            f"computes. (build {build_id})"
         ),
         "author": "nSimonFR",
         "wasmPath": "clip_filter.wasm",
         "methods": [
-            {
-                "name": "clipFilter",
-                "title": "Filter by content (CLIP)",
-                "description": (
-                    "Add the asset to an album when it looks like the examples in "
-                    "another album (or a named profile), and halt the workflow "
-                    "otherwise."
-                ),
-                "types": ["AssetV1"],
-                # Needed for httpRequest; without it the host hands the plugin a
-                # stub that throws, and the method loads into the worker pool
-                # instead.
-                "hostFunctions": True,
-                # The host checks the request URL's hostname against this before
-                # making the call, so it has to track the sidecar URL.
-                "allowedHosts": [host],
-                "uiHints": ["Filter"],
-                "schema": {
-                    "type": "object",
-                    # Not `profile`: a rule may name a seed album instead.
-                    "required": ["threshold"],
-                    # ⚠️ Nested schema properties REQUIRE title and description —
-                    # in dtos/json-schema.dto.js only the top level makes them
-                    # optional, so omitting them on a property fails zod
-                    # validation and the plugin is skipped with a bare
-                    # `Invalid plugin manifest` warning rather than an error.
-                    "properties": {
-                        "seedAlbum": {
-                            "type": "string",
-                            "title": "Learn from this album",
-                            "description": (
-                                "Name of an Immich album holding example photos. The "
-                                "rule is built from its members LIVE, so adding photos "
-                                "to that album sharpens it immediately — nothing to "
-                                "rebuild, and no shell needed. Leave empty to use a "
-                                "named profile instead."
-                            ),
-                            "default": "",
-                        },
-                        "scoring": {
-                            "type": "string",
-                            "title": "How to compare",
-                            "enum": ["nearest", "centroid"],
-                            "description": (
-                                "nearest: closest single example — right when the "
-                                "examples share a THEME but not a subject (food). "
-                                "centroid: their average — right when they all show "
-                                "the SAME thing in different places (one toy). "
-                                "Thresholds do not carry between the two."
-                            ),
-                            "default": "nearest",
-                        },
-                        "profile": {
-                            "type": "string",
-                            "title": "Profile (alternative to the album above)",
-                            "description": (
-                                "Name of a profile built with immich-clip-profile. "
-                                "Needed only for text-prompt rules or hand-picked "
-                                "seed sets; ignored when an album is given."
-                            ),
-                            "default": "",
-                        },
-                        "threshold": {
-                            "type": "number",
-                            "title": "Maximum cosine distance",
-                            "description": (
-                                "Lower is stricter. Calibrate with "
-                                "`immich-clip-backfill` before trusting a value."
-                            ),
-                            "default": 0.28,
-                            "minimum": 0,
-                            "maximum": 2,
-                            "precision": 0.01,
-                        },
-                        "waitSec": {
-                            "type": "integer",
-                            "title": "Seconds to wait for the embedding",
-                            "description": (
-                                "A freshly uploaded asset is not embedded yet. Past "
-                                "this, the asset is parked on the pending queue and "
-                                "filed later by immich-clip-drain — it is not lost."
-                            ),
-                            "default": 60,
-                            "minimum": 0,
-                            "maximum": 120,
-                        },
-                        "sidecar": {
-                            "type": "string",
-                            "title": "Sidecar URL",
-                            "description": (
-                                "Where immich-clip-filter listens. Its hostname must "
-                                "match allowedHosts in the plugin manifest, so "
-                                "changing it means rebuilding the plugin."
-                            ),
-                            "default": sidecar_url,
-                        },
-                        "albumIds": {
-                            "type": "string",
-                            "array": True,
-                            "title": "Albums to file matches into",
-                            "description": (
-                                "Done by this step rather than by chaining "
-                                "assetAddToAlbums, because Immich runs workflow steps "
-                                "in an unordered query — a later action step is not "
-                                "reliably later. Leave empty to use this purely as a "
-                                "filter."
-                            ),
-                        },
-                        "assetTypes": {
-                            "type": "string",
-                            "array": True,
-                            "title": "Asset types to consider",
-                            "description": (
-                                "Checked here for the same ordering reason. Videos "
-                                "carry no CLIP embedding, so letting one through "
-                                "would only burn the full wait before concluding "
-                                "nothing."
-                            ),
-                            "default": ["IMAGE"],
-                        },
-                    },
-                },
-            }
+            clip_filter_method(sidecar_url, host),
         ],
     }
 

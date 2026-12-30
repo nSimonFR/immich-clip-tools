@@ -1,7 +1,13 @@
-# immich-clip-filter
+# immich-clip-tools
 
-Content-based auto-filing for [Immich](https://immich.app): a **CLIP filter step
-for Workflows**. Point a rule at an album of example photos, and matching uploads
+Tools for [Immich](https://immich.app) built on the CLIP embeddings it already
+computes. Formerly `immich-clip-filter`: the service, the NixOS option, the
+commands and the state folder keep their names, so an existing install needs no
+change.
+
+## Album filter
+
+Content-based auto-filing: a **CLIP filter step for Workflows**. Point a rule at an album of example photos, and matching uploads
 are filed automatically from then on.
 
 ```
@@ -44,7 +50,7 @@ numbers agree with Immich's own smart search because they are Immich's numbers.
 SIDECAR_URL=http://immich-clip-filter:8351/classify ./plugin/build.sh dist/plugins
 
 # 2. run the sidecar, and point Immich's plugin folder at dist/plugins
-#    (image: ghcr.io/nSimonFR/immich-clip-filter — amd64 + arm64)
+#    (image: ghcr.io/nSimonFR/immich-clip-tools — amd64 + arm64)
 docker compose up -d immich-clip-filter
 docker compose run --rm immich-clip-filter immich-clip-doctor
 
