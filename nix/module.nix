@@ -16,6 +16,8 @@ let
   cfg = config.services.immich-clip-filter;
   inherit (lib) mkEnableOption mkIf mkOption types;
 
+  reviewing = cfg.autoStack.enable && cfg.autoStack.mode == "review";
+
   sidecarUrl = "http://${cfg.listenAddress}:${toString cfg.port}/classify";
 
   plugin = pkgs.callPackage ../nix/plugin.nix {
@@ -43,10 +45,19 @@ let
       apply = true;   # the timer is where dry-run is opted out of
     };
     stack = {
-      inherit (cfg.autoStack) apply threshold owners;
+      inherit (cfg.autoStack) mode threshold owners;
       calibrated_for = cfg.autoStack.calibratedFor;
       quiet = cfg.autoStack.quiet;
     };
+  } // lib.optionalAttrs reviewing {
+    review = {
+      listen = "${cfg.autoStack.review.listenAddress}:${toString cfg.autoStack.review.port}";
+      inherit (cfg.autoStack.review) url;
+    };
+    notify = { command = cfg.autoStack.notify.command; }
+      // lib.optionalAttrs (cfg.autoStack.notify.webhookFile != null) {
+        webhook_file = cfg.autoStack.notify.webhookFile;
+      };
   };
 
   # Common to the sidecar and the drainer: both read Immich's database, and on a
@@ -174,13 +185,43 @@ in
 
     autoStack = {
       enable = mkEnableOption "stacking bursts, from the plugin's autoStack step";
-      apply = mkOption {
-        type = types.bool;
-        default = false;
+      mode = mkOption {
+        type = types.enum [ "off" "review" "auto" ];
+        default = "off";
         description = ''
-          Write the stacks. Off, the timer only logs what it would do. Read a
-          review page first: `immich-clip-stack scan --review`.
+          `off` only logs, `review` puts each stack on a page and writes the ones
+          somebody approves, `auto` writes them all.
         '';
+      };
+      review = {
+        listenAddress = mkOption { type = types.str; default = "127.0.0.1"; };
+        port = mkOption { type = types.port; default = 8352; };
+        url = mkOption {
+          type = types.str;
+          default = "";
+          example = "https://photos.example.com:8352";
+          description = ''
+            The address people reach the review page at, used in notifications. Put
+            HTTPS in front of the port yourself. Whoever has a link sees the photos
+            waiting for its owner, so a private network is a good idea.
+          '';
+        };
+      };
+      notify = {
+        command = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          description = ''
+            Run once a day when new stacks await review, with a JSON event on stdin:
+            event, title, body, url, owner, count. Runs as `user`, inside the
+            hardened `immich-clip-stack-daily` unit.
+          '';
+        };
+        webhookFile = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "File holding a URL the same JSON is POSTed to.";
+        };
       };
       threshold = mkOption {
         type = types.numbers.between 0 1;
@@ -247,6 +288,9 @@ in
         decide but cannot file anything without one. Set `keyFile`, or an entry
         in `ownerKeyFiles`.
       '';
+    } {
+      assertion = reviewing -> cfg.autoStack.review.url != "";
+      message = "autoStack.mode = \"review\" needs autoStack.review.url, or nobody can open the page.";
     }];
 
     # `environment` is a freeform attrsOf str and NixOS merges it across modules,
@@ -330,7 +374,7 @@ in
       serviceConfig = hardening // {
         Type = "oneshot";
         User = cfg.user;
-        ExecStart = "${cfg.package}/bin/immich-clip-stack run --recent-days 3";
+        ExecStart = "${cfg.package}/bin/immich-clip-stack run --recent-days 3 --notify";
         StateDirectory = baseNameOf cfg.stateDir;
         StateDirectoryMode = "0750";
       };

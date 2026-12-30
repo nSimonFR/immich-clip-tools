@@ -32,7 +32,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import api, exclusions, queue, schema, stackstate
+from . import api, exclusions, queue, reviewserver, schema, stackstate
 from .config import load
 from .logs import logger
 from .store import ProfileError, asset_owner, connect_pg, resolve_rule, score_rule
@@ -303,6 +303,12 @@ def main(argv=None, env=None, serve_fn=None, queue_connect=None, check=None):
     # Create the file and schema once up front, on the main thread, so a request
     # never races the first CREATE TABLE. Each request opens its own connection.
     (queue_connect or queue.connect)(cfg.queue_db).close()
+    if cfg.review_port:
+        stackstate.connect(cfg.stack_db).close()
+        try:
+            reviewserver.start(cfg)
+        except OSError as e:   # a taken port must not stop the album filter
+            log(f"review page NOT started: {e}")
     (serve_fn or serve)(cfg)
     return 0
 

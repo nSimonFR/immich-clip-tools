@@ -74,8 +74,8 @@ services:
       IMMICH_URL: http://immich-server:2283
       IMMICH_DB_URL: postgresql://${DB_USERNAME}:${DB_PASSWORD}@database:5432/${DB_DATABASE_NAME}
       IMMICH_API_KEY_FILE: /run/secrets/immich_api_key
-      # Only logs until this is "true". Look at a review page first: docs/stacks.md
-      IMMICH_CLIP_STACK_APPLY: "false"
+      # "off" only logs, "review" asks you first, "auto" writes: docs/stacks.md
+      IMMICH_CLIP_STACK_MODE: "off"
     secrets:
       - immich_api_key
     volumes:

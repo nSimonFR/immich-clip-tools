@@ -12,7 +12,7 @@ Nothing here writes. Run it after installing, and after upgrading Immich.
 import argparse
 import sys
 
-from . import api, queue, schema, stackstate
+from . import api, notify, queue, schema, stackstate
 from .config import ConfigError, config_path, load
 from .logs import logger
 from .store import connect_pg
@@ -131,7 +131,7 @@ def check_queue(cfg):
 
 
 def check_stacks(cfg, connect=None):
-    if not cfg.stack_apply:
+    if cfg.stack_mode == "off":
         yield _ok("auto-stack", "off")
         return
     try:
@@ -143,12 +143,24 @@ def check_stacks(cfg, connect=None):
             conn.close()
         state = stackstate.connect(cfg.stack_db)
         try:
-            yield _ok("auto-stack", f"{len(stackstate.ours(state))} stacks made, "
+            yield _ok("auto-stack", f"{cfg.stack_mode}, "
+                                    f"{len(stackstate.ours(state))} stacks made, "
+                                    f"{len(stackstate.proposals(state, 'pending'))} to review, "
                                     f"{stackstate.waiting(state)} uploads to judge")
         finally:
             state.close()
     except Exception as e:  # noqa: BLE001
         yield _bad("auto-stack", str(e).splitlines()[0])
+
+
+def check_review(cfg):
+    if cfg.stack_mode != "review":
+        return
+    yield (_ok("review page", f"port {cfg.review_port}")
+           if cfg.review_port and cfg.review_url
+           else _bad("review page", "[review] listen and url are both needed to open it"))
+    yield (_ok("notify", "configured") if notify.configured(cfg)
+           else _bad("notify", "nobody is told: set [notify] webhook or command"))
 
 
 def run(cfg, env=None, connect=None, opener=None, out=print):
@@ -158,6 +170,7 @@ def run(cfg, env=None, connect=None, opener=None, out=print):
         + list(check_api(cfg, opener=opener))
         + list(check_queue(cfg))
         + list(check_stacks(cfg, connect=connect))
+        + list(check_review(cfg))
     )
     for ok, name, detail in checks:
         out(f"  {'✓' if ok else '✗'}  {name:<14} {detail}")

@@ -84,9 +84,9 @@ max_age_days = 30
 apply = false
 
 [stack]
-# Turn bursts into stacks. SAFE default: false, so `immich-clip-stack run` only
-# logs. Read a review page first (docs/stacks.md).
-apply = false
+# Turn bursts into stacks. SAFE default: "off", so `immich-clip-stack run` only
+# logs. "review" asks a person first, "auto" writes them all (docs/stacks.md).
+mode = "off"
 
 # Cosine similarity EVERY pair in a stack must reach, and the CLIP model it was
 # measured on. Nothing is written while Immich runs another model.
@@ -106,3 +106,16 @@ batch = 20
 
 # Whose uploads `run --recent-days N` looks at again. Email or user id.
 owners = []
+
+[review]
+# The page where stacks are approved. Off unless `listen` is set. Its own port, so
+# publishing it does not publish the sidecar. `url` is the address people reach.
+# listen = "127.0.0.1:8352"
+# url = "https://photos.example.com:8352"
+
+[notify]
+# Who to tell. Both get the same JSON: event, title, body, url, owner, count.
+# An Apprise API address works as the webhook and reaches almost anything.
+# webhook = "http://apprise:8000/notify/photos"
+# webhook_file = "/run/secrets/webhook"
+# command = ["/usr/local/bin/tell-me"]      # the JSON arrives on stdin

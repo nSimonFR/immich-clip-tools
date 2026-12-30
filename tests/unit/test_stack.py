@@ -411,7 +411,7 @@ def test_only_the_timer_command_writes_because_the_config_says_so(tmp_path, monk
                         seen.update(scan=apply) or 0)
     monkeypatch.setattr(stack, "run_once", lambda c, s, cur, apply, *r, **k:
                         seen.update(run=apply) or 0)
-    env = {"IMMICH_CLIP_STACK_APPLY": "1", "IMMICH_API_KEY": "k",
+    env = {"IMMICH_CLIP_STACK_MODE": "auto", "IMMICH_API_KEY": "k",
            "IMMICH_CLIP_STATE_DIR": str(tmp_path)}
     connect = lambda cfg: FakeConn()  # noqa: E731
     stack.main(["scan", "--owner", ME], env=env, connect=connect)
