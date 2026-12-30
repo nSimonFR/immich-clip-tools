@@ -45,9 +45,9 @@ log = logger("immich-clip-stack")
 
 PAIRS_PER_QUERY = 5000
 ARRIVALS_PER_PASS = 500
-#: Neighbourhood read around an upload. An unbroken run longer than this has more
-#: than `bulk_run` photos, so cutting it short cannot change the answer.
-WINDOW = 300
+#: Neighbourhood read around an upload: several times the longest stack, so what is
+#: cut off a long outing is too far away to share one with it.
+WINDOW = 600
 #: How long a create that never answered may still complete inside Immich.
 IN_FLIGHT = 900
 
@@ -60,7 +60,7 @@ class Refused(Exception):
 
 
 def rules_of(cfg):
-    return Rules(threshold=cfg.stack_threshold, gap=cfg.stack_gap,
+    return Rules(threshold=cfg.stack_threshold, average=cfg.stack_average, gap=cfg.stack_gap,
                  span=cfg.stack_span, max_size=cfg.stack_max_size)
 
 
@@ -196,14 +196,16 @@ def judge(cur, state, photos, rules, now=None, quiet=0, patience=0, only=None):
     def say(ps, word):
         verdict.update((p.id, word) for p in ps)
 
+    bulk = {p.id for r in runs(photos, rules.bulk_gap) if len(r) >= rules.bulk_run for p in r}
     for run in runs(photos, rules.gap):
         if only is not None and not any(p.id in only for p in run):
             continue
         say(run, "single")
         if len(run) < 2:
             continue
-        if len(run) >= rules.bulk_run:
-            say(run, "bulk")
+        say([p for p in run if p.id in bulk], "bulk")
+        run = [p for p in run if p.id not in bulk]
+        if len(run) < 2:
             continue
         if now is not None and now - max(p.uploaded for p in run) < quiet:
             say(run, "settling")

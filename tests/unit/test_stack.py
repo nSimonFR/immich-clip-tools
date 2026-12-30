@@ -437,3 +437,10 @@ def test_the_api_puts_the_cover_first_and_uses_the_owners_key():
     assert opener.last.full_url.endswith("/api/stacks")
     assert opener.body_of() == {"assetIds": ["a", "b"]}
     assert re.search("x-api-key", json.dumps(dict(opener.last.header_items())), re.I)
+
+
+def test_a_long_outing_is_not_mistaken_for_an_import(world, state, cfg):
+    ids = [world.add(30 * i, look=str(i // 2)) for i in range(30)]
+    copied = [world.add(100_000 + i) for i in range(30)]
+    go(world, state, cfg, ids + copied)
+    assert len(world.stacks) == 15 and not any(world.photos[i].stack for i in copied)

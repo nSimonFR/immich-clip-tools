@@ -91,11 +91,14 @@ mode = "off"
 # Cosine similarity EVERY pair in a stack must reach, and the CLIP model it was
 # measured on. Nothing is written while Immich runs another model.
 threshold = 0.90
+# What the pairs joining two halves of a stack must average. The dial to turn:
+# higher means fewer, surer stacks.
+average = 0.93
 calibrated_for = "ViT-H-14-378-quickgelu__dfn5b"
 
 # At most `gap` between neighbours, `span` from first to last, `max_size` photos.
-gap = "10s"
-span = "30s"
+gap = "60s"
+span = "2m"
 max_size = 12
 
 # Judge a burst once nothing around it has been uploaded for this long.
