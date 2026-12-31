@@ -15,12 +15,13 @@ from .stackgroup import group_id
 PAGE = """<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Photo stacks to review</title>
+<title>Photos to review</title>
 <style>
 :root{color-scheme:light dark;--line:#8884;--bad:#c62828;--go:#1f6fd0}
 *{box-sizing:border-box}
 body{font:16px/1.45 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:16px 16px 130px}
-h1{font-size:22px;margin:0 0 4px}
+h1,h2{font-size:22px;margin:0 0 4px}
+h2{margin-top:28px}
 p{margin:0 0 14px}
 section{border-top:1px solid var(--line);padding:14px 0}
 section.wrong .row{opacity:.3;pointer-events:none}
@@ -34,6 +35,9 @@ header span{flex:1;font-size:14px}
 figure{margin:0;flex:none}
 img{height:min(230px,42vw);min-width:90px;display:block;border-radius:6px;background:#8882}
 figcaption{font-size:13px;opacity:.75;padding-top:3px}
+figcaption b{color:#c62828;color:light-dark(#c62828,#ff8a80)}
+.copies figure:not(.cover):not(.out) img{filter:grayscale(1);opacity:.55}
+.copies figcaption{max-width:240px;overflow-wrap:anywhere}
 .cover img{outline:3px solid var(--go);outline-offset:-3px}
 button{font:inherit;min-height:44px;padding:6px 16px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
 section.wrong header button{background:var(--bad);color:#fff}
@@ -51,7 +55,7 @@ const wrong = () => all.filter(s => s.classList.contains("wrong"));
 document.addEventListener("click", e => {
   const b = e.target.closest("section header button"); if (!b) return;
   const on = b.closest("section").classList.toggle("wrong");
-  b.textContent = on ? "Marked wrong" : "Wrong";
+  b.textContent = on ? "Marked wrong" : b.dataset.off;
   b.setAttribute("aria-pressed", on);
   update();
 });
@@ -80,23 +84,27 @@ document.addEventListener("click", e => {
     photos(s).forEach(x => x.classList.toggle("cover", x === f));
   } else {
     if (!f.classList.contains("out") && photos(s).length - outs(s).length <= 2) {
-      note.textContent = "A stack needs two photos. Use Wrong instead."; return;
+      note.textContent = `Two photos have to stay. Use "${s.querySelector("header button").dataset.off}" instead.`; return;
     }
-    b.textContent = f.classList.toggle("out") ? "Put back" : "Take out";
+    b.textContent = f.classList.toggle("out") ? "Put back" : b.dataset.off;
     if (f.classList.contains("out") && f.classList.contains("cover")) {
       f.classList.remove("cover");
       photos(s).find(x => !x.classList.contains("out")).classList.add("cover");
     }
   }
-  note.textContent = "";
+  update();
 });
 const edit = s => ({cover: s.querySelector(".cover").dataset.photo,
                     remove: outs(s).map(f => f.dataset.photo)});
 function update() {
   note && (note.textContent = "");
-  const w = wrong().length, ok = all.length - w;
-  go.textContent = [ok && `Stack ${ok}`, w && `reject ${w}`].filter(Boolean).join(", ")
-    .replace(/^r/, "R");
+  const w = wrong().length, ok = all.filter(s => !s.classList.contains("wrong"));
+  const twice = ok.filter(s => s.classList.contains("copies"));
+  const files = twice.reduce((n, s) => n + photos(s).length - outs(s).length - 1, 0);
+  const text = [files && `trash ${files} ${files === 1 ? "copy" : "copies"}`,
+    ok.length - twice.length && `stack ${ok.length - twice.length}`,
+    w && `reject ${w}`].filter(Boolean).join(", ");
+  go.textContent = text.charAt(0).toUpperCase() + text.slice(1);
 }
 if (go) {
   update();
@@ -136,8 +144,30 @@ def _section(n, s, picture, tools=""):
     return (f'<section data-id="{s["id"]}" data-ids="{ids}"><header><b>#{n}</b><span>'
             f'<time datetime="{_iso(first)}">{_iso(first)}</time>, {len(s["photos"])} photos, '
             f'similarity {s["similarity"]:.3f}{", grows a stack" if s["replaces"] else ""}</span>'
-            f'<button type="button" aria-pressed="false">Wrong</button></header>'
+            f'<button type="button" aria-pressed="false" data-off="Wrong">Wrong</button></header>'
             f'<div class="row">{figures}</div></section>')
+
+
+def _copies_section(n, s, picture):
+    """One picture saved more than once: the outlined file stays, the grey ones go."""
+    dates = {round(p["at"]) for p in s["photos"]}
+
+    def figure(p):
+        size = f'{p["size"] / 1e6:.1f} MB' if p["size"] >= 1e6 else f'{p["size"] / 1e3:.0f} kB'
+        when = f'<time datetime="{_iso(p["at"])}">{_iso(p["at"])}</time>'
+        return (
+            f'<figure data-photo="{p["id"]}" class="{"cover" if p["id"] == s["cover"] else ""}">'
+            f'{picture(p["id"], html.escape(p["name"] or "photo"))}'
+            f'<figcaption>{p["width"]} x {p["height"]}, {size}'
+            f'{", live photo" if p["motion"] else ""}{"" if p["camera"] else ", no camera data"}'
+            f'<br>{f"<b>{when}</b>" if len(dates) > 1 else when}'
+            f'<br>{html.escape(p["name"])}</figcaption>'
+            '<div class="tools"><button type="button" class="pick">Keep this one</button>'
+            '<button type="button" data-off="Not a copy">Not a copy</button></div></figure>')
+    return (f'<section class="copies" data-id="{s["id"]}"><header><b>#{n}</b><span>'
+            f'{len(s["photos"])} files{", dates differ" if len(dates) > 1 else ""}</span>'
+            '<button type="button" aria-pressed="false" data-off="Keep all">Keep all</button>'
+            f'</header><div class="row">{"".join(map(figure, s["photos"]))}</div></section>')
 
 
 def _iso(at):
@@ -166,26 +196,40 @@ def render(proposals, thumbnail):
         '<footer><b id="n">0 marked wrong</b><code id="cmd"></code></footer>', FILE_SCRIPT)
 
 
-def page(rows, total, token, approved=0):
+def page(rows, total, token, approved=0, twice=(), twice_total=0, trashing=0):
     """The served page. Photo addresses are relative, so any prefix in front works."""
     def picture(photo, name):
         src = f"{token}/photo/{photo}"
         return (f'<a href="{src}?size=preview" target="_blank">'
                 f'<img src="{src}" alt="{name}" loading="lazy"></a>')
     soon = (f"<p>{approved} approved, stacked in Immich within a few minutes.</p>"
-            if approved else "")
-    if not rows:
+            if approved else "") + (
+        f"<p>Copies of {trashing} photos go to Immich's trash within a few minutes.</p>"
+        if trashing else "")
+    if not rows and not twice:
         return _fill(f"<h1>Nothing to review</h1>{soon}", LIVE_SCRIPT)
     more = f" Showing the first {len(rows)}." if total > len(rows) else ""
     pick = '<button type="button" class="pick">Make cover</button>'
     sections = "\n".join(
         _section(n, r, picture, f'<div class="tools">{pick}' + (
-            "" if r["replaces"] else '<button type="button">Take out</button>') + "</div>")
+            "" if r["replaces"] else
+            '<button type="button" data-off="Take out">Take out</button>') + "</div>")
         for n, r in enumerate(rows, 1))
+    if rows:
+        sections = (
+            f"<h2>{total} {'stack' if total == 1 else 'stacks'} to review</h2>"
+            "<p>The outlined photo is the cover. Pick another, take out photos that do not "
+            f"belong, or mark the whole stack wrong. Then confirm.{more}</p>\n{sections}")
+    if twice:
+        first = f" Showing the first {len(twice)}." if twice_total > len(twice) else ""
+        sections = (
+            f"<h2>{twice_total} {'photo' if twice_total == 1 else 'photos'} saved twice</h2>"
+            "<p>The outlined file stays and gets the others' albums and tags. The grey ones "
+            f"go to Immich's trash. If they are not the same picture, keep all.{first}</p>\n"
+            + "\n".join(_copies_section(n, r, picture) for n, r in enumerate(twice, 1))
+            + "\n" + sections)
     return _fill(
-        f"<h1>{total} {'stack' if total == 1 else 'stacks'} to review</h1>{soon}"
-        "<p>The outlined photo is the cover. Pick another, take out photos that do not "
-        f"belong, or mark the whole stack wrong. Then confirm.{more}</p>\n{sections}\n"
+        f"{soon}{sections}\n"
         '<footer><span id="note" role="status"></span>'
         '<button id="go" type="button">Stack</button></footer>', LIVE_SCRIPT)
 

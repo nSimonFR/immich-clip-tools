@@ -2,8 +2,8 @@
 # this is the primary distribution; the Nix flake is second.
 #
 # Deliberately plain: no build stage, no wheels cache, no compiler. The package is
-# pure Python with exactly one dependency (psycopg2-binary, which ships wheels for
-# amd64 and arm64), so a multi-stage build would trade real complexity for a few
+# pure Python with two dependencies (psycopg2-binary and Pillow, which ship wheels
+# for amd64 and arm64), so a multi-stage build would trade real complexity for a few
 # megabytes.
 FROM python:3.12-slim
 

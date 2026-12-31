@@ -154,6 +154,9 @@ class Settings:
     stack_batch: int = 20
     #: Whose recent photos the daily catch-up looks at (email or user id).
     stack_owners: tuple = ()
+    #: Also look for the same picture saved twice. What is found always waits on
+    #: the review page, whatever the mode: approving moves files to the trash.
+    stack_copies: bool = False
 
     # ── Review page ──────────────────────────────────────────────────────────
     #: Its own port, never the sidecar's: this one is meant to be published.
@@ -170,6 +173,8 @@ class Settings:
         if self.stack_mode not in STACK_MODES:
             raise ConfigError(f"[stack] mode is {self.stack_mode!r}, not one of "
                               f"{', '.join(STACK_MODES)}")
+        if self.stack_copies and self.stack_mode != "off" and not self.review_port:
+            raise ConfigError("[stack] copies needs the review page: set [review] listen")
         # Derived rather than defaulted, so `state_dir = "/data"` in one line of
         # TOML moves all three.
         if not self.profile_dir:
@@ -385,6 +390,7 @@ def load(path=None, env=None, read_file=read_secret_file):
         stack_quiet=parse_duration(stack.get("quiet"), Settings.stack_quiet),
         stack_batch=int(stack.get("batch", Settings.stack_batch)),
         stack_owners=tuple(stack.get("owners") or ()),
+        stack_copies=_env_bool(env, "IMMICH_CLIP_STACK_COPIES", bool(stack.get("copies", False))),
         review_addr=review_host,
         review_port=review_port,
         review_url=(_env(env, "IMMICH_CLIP_REVIEW_URL") or review.get("url") or "").rstrip("/"),

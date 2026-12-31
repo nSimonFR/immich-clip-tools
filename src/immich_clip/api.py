@@ -15,6 +15,7 @@ assets. See `config.ApiKey`.
 
 import json
 import urllib.request
+import uuid
 
 from .httpjson import delete_json, get_json, post_json, put_json
 
@@ -149,6 +150,31 @@ def delete_stacks(cfg, stack_ids, owner, opener=None):
     """Unstack. The photos themselves are untouched."""
     return delete_json(f"{cfg.immich_url}/api/stacks", {"ids": list(stack_ids)},
                        headers(cfg, owner), timeout=120, opener=opener)
+
+
+def trash_enabled(cfg, opener=None):
+    """Does deleting a photo keep it for a while? Without the trash it is final."""
+    return bool((system_config(cfg, opener).get("trash") or {}).get("enabled"))
+
+
+def resolve_copies(cfg, keep, trash, owner, opener=None):
+    """Keep one photo and trash the others, through Immich's own duplicate review.
+
+    That call hands the keeper their albums, tags, favourite, rating and
+    description. It works on a duplicate group and wants every photo in it named,
+    so these get a group of their own first. Returns "" or why it was refused.
+    """
+    group, hdrs = str(uuid.uuid4()), headers(cfg, owner)
+    put_json(f"{cfg.immich_url}/api/assets", {"ids": [keep, *trash], "duplicateId": group},
+             hdrs, timeout=120, opener=opener)
+    _, body = post_json(
+        f"{cfg.immich_url}/api/duplicates/resolve",
+        {"groups": [{"duplicateId": group, "keepAssetIds": [keep],
+                     "trashAssetIds": list(trash)}]},
+        hdrs, timeout=120, opener=opener)
+    [got] = json.loads(body)
+    return "" if got.get("success") else (
+        got.get("errorMessage") or got.get("error") or "no reason given")
 
 
 def thumbnail(cfg, asset_id, owner, opener=None, size="thumbnail"):

@@ -1,9 +1,10 @@
-"""The review page, served: open the link, mark the wrong stacks, approve the rest.
+"""The review page, served: open the link, mark what is wrong, approve the rest.
 
-    GET  /r/<token>                 the stacks waiting for this person
+    GET  /r/<token>                 the stacks and copies waiting for this person
     GET  /r/<token>/photo/<id>      one of THEIR photos (?size=preview for a big one)
     POST /r/<token> {"approve": [id], "wrong": [id],
                      "edits": {id: {"cover": photo, "remove": [photo]}}}
+         For copies, "cover" is the file to keep and "remove" the ones that are no copy.
 
 It listens on its own port, so publishing it does not publish the sidecar, whose
 routes trust whoever can reach them. The token is the only authorization: it names
@@ -20,12 +21,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import api, stackreview, stackstate
+from . import api, copies, stackreview, stackstate
 from .logs import logger
 
 log = logger("immich-clip-review")
 
 PER_PAGE = 40
+COPIES_PER_PAGE = 60
 MAX_BODY = 1 << 20
 ROUTE = re.compile(r"/r/([\w-]{20,})(?:/photo/([0-9a-f-]{36}))?/?")
 #: Opening the page asks for every thumbnail at once, and may be what wakes Immich.
@@ -57,9 +59,10 @@ def _answer(cfg, state, method, target, body, thumbnail):
         return 404, "text/plain", b"not found"
     token, photo = m[1], m[2]
     waiting = stackstate.proposals(state, "pending", owner)
+    twice = stackstate.proposals(state, "pending", owner, "copies")
 
     if photo:
-        if method != "GET" or not any(p["id"] == photo for w in waiting for p in w["photos"]):
+        if method != "GET" or not any(p["id"] == photo for w in waiting + twice for p in w["photos"]):
             return 404, "text/plain", b"not found"
         size = "preview" if parse_qs(url.query).get("size") == ["preview"] else "thumbnail"
         with FETCHES:
@@ -77,12 +80,20 @@ def _answer(cfg, state, method, target, body, thumbnail):
                      for i, e in (req.get("edits") or {}).items()}
         except (ValueError, AttributeError, TypeError):
             return 400, "text/plain", b"bad request"
-        done = stackstate.decide(state, owner, approve, wrong, time.time(), edits)
-        log(f"{done['approved']} stacks approved, {done['wrong']} marked wrong")
-        return 200, "application/json", json.dumps(done).encode()
+        total = {"approved": 0, "wrong": 0}
+        for table, mine in (("proposals", False), ("copies", True)):
+            yes, no = ([i for i in ids if i.startswith(copies.ID) == mine]
+                       for ids in (approve, wrong))
+            done = stackstate.decide(state, owner, yes, no, time.time(), edits, table)
+            log(f"{table}: {done['approved']} approved, {done['wrong']} marked wrong")
+            total = {k: total[k] + done[k] for k in total}
+        return 200, "application/json", json.dumps(total).encode()
 
-    page = stackreview.page(waiting[:PER_PAGE], len(waiting), token,
-                            len(stackstate.proposals(state, "approved", owner)))
+    page = stackreview.page(
+        waiting[:PER_PAGE], len(waiting), token,
+        len(stackstate.proposals(state, "approved", owner)),
+        twice[:COPIES_PER_PAGE], len(twice),
+        len(stackstate.proposals(state, "approved", owner, "copies")))
     return 200, "text/html; charset=utf-8", page.encode()
 
 

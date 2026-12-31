@@ -20,6 +20,10 @@ and every photo there is embedded.
 Never touched: photos already in a stack this tool did not make, stacks it made
 that somebody has edited since, and photos Immich's duplicate detection flagged
 (it ignores stacked photos, so stacking would hide them from that review).
+
+With [stack] copies on, the same picture saved twice is found first (copies.py) and
+put on the review page, in every mode. Approving keeps one file and moves the others
+to Immich's trash. Flagged photos that turn out to be a burst are then stacked.
 """
 
 import argparse
@@ -34,7 +38,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from itertools import combinations
 
-from . import api, notify, reviewserver, schema, stackreview, stackstate
+from . import api, copies, notify, reviewserver, schema, stackreview, stackstate
 from .config import load
 from .drain import maybe_requeue_embeddings
 from .logs import logger
@@ -45,6 +49,7 @@ log = logger("immich-clip-stack")
 
 PAIRS_PER_QUERY = 5000
 ARRIVALS_PER_PASS = 500
+COPIES_PER_PASS = 100
 #: Neighbourhood read around an upload: several times the longest stack, so what is
 #: cut off a long outing is too far away to share one with it.
 WINDOW = 600
@@ -182,15 +187,18 @@ def reconcile(state, cur, now, log=log):
 
 
 # ── deciding ─────────────────────────────────────────────────────────────────
-def judge(cur, state, photos, rules, now=None, quiet=0, patience=0, only=None):
+def judge(cur, state, photos, rules, now=None, quiet=0, patience=0, only=None,
+          looked=frozenset()):
     """(proposals, verdict per photo id) for one owner's photos.
 
     Verdicts: single, alike, bulk, duplicates, settling, waiting, proposed.
-    `now` is None for a scan of the past, where nothing is still arriving.
+    `now` is None for a scan of the past, where nothing is still arriving. `looked`
+    are flagged photos already compared with their duplicates.
     """
     ours = stackstate.ours(state)
     separated = stackstate.separated(state)
     in_flight = {a for p in stackstate.planned(state) for a in p["members"]}
+    held = stackstate.undecided_copies(state)
     verdict, todo, pairs = {}, [], []
 
     def say(ps, word):
@@ -230,7 +238,7 @@ def judge(cur, state, photos, rules, now=None, quiet=0, patience=0, only=None):
             if not new:
                 say(g, "alike")
                 continue
-            if any(p.duplicate for p in new):
+            if any(p.id in held or (p.duplicate and p.id not in looked) for p in new):
                 say(g, "duplicates")
                 continue
             old = next((p.stack for p in g if p.stack), "")
@@ -241,6 +249,22 @@ def judge(cur, state, photos, rules, now=None, quiet=0, patience=0, only=None):
                 min(scores) if scores else 0.0))
             say(g, "proposed")
     return proposals, verdict
+
+
+def look_for_copies(cfg, state, cur, owner, photos, now, opener=None):
+    """Queue the pictures saved twice. Returns (how many are new, flagged ids seen)."""
+    held, ours = stackstate.undecided_copies(state), stackstate.ours(state)
+    shots = [s for s in copies.load(cur, [p.id for p in photos])
+             if s.id not in held and (not s.stack or s.stack in ours)]
+    try:
+        groups, looked = copies.find(
+            shots, lambda i: api.thumbnail(cfg, i, owner, opener),
+            stackstate.separated(state, "notcopies"))
+    except api.NoKeyForOwner:   # nothing could be trashed for them either
+        return 0, frozenset()
+    new = [stackstate.propose(state, owner, copies.row(g), now, "copies")
+           for g in groups].count("new")
+    return new, looked
 
 
 # ── writing ──────────────────────────────────────────────────────────────────
@@ -265,7 +289,7 @@ def write(cfg, state, cur, owner, proposal, now, opener=None):
         stackstate.unplan(state, proposal.cover)
         raise Refused(str(e))
     except urllib.error.HTTPError as e:
-        if 400 <= e.code < 500 and e.code not in (408, 429):
+        if refusal(e):
             stackstate.unplan(state, proposal.cover)
             raise Refused(f"HTTP {e.code} (does the key belong to {owner} and allow "
                           "asset.update?)")
@@ -306,6 +330,80 @@ def write_all(cfg, state, cur, owner, proposals, now, opener=None, log=log):
         log(f"stack {stack_id}: {len(ids)} photos, similarity {p.similarity:.3f}"
             f"{' (grown)' if p.replaces else ''}")
     return written, later, False
+
+
+def refusal(e):
+    """Did Immich say no, rather than nothing?"""
+    return isinstance(e, api.NoKeyForOwner) or (
+        isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500
+        and e.code not in (408, 429))
+
+
+def settle_copies(cfg, state, cur, now, opener=None, log=log):
+    """Trash the copies a person approved. Returns (refused, server down)."""
+    def forget(q, why):
+        ids = [p["id"] for p in q["photos"]]
+        stackstate.drop(state, q["id"], "copies")
+        stackstate.arrive(state, list(current(cur, ids)), now)
+        log(f"copies {q['id']}: {why}, looking again")
+
+    asked = stackstate.proposals(state, "pending", table="copies")
+    where = current(cur, {p["id"] for q in asked for p in q["photos"]}) if asked else {}
+    fine = {"", *stackstate.ours(state), *stackstate.taken_apart(state)}
+    for q in asked:
+        if any(where.get(p["id"]) not in fine for p in q["photos"]):
+            forget(q, "photos changed")
+    todo = stackstate.proposals(state, "approved", table="copies")[:COPIES_PER_PASS]
+    if not todo:
+        return 0, False
+    try:
+        if not api.trash_enabled(cfg, opener):
+            log("copies NOT trashed: Immich's trash is off, so it would be for good")
+            return len(todo), False
+    except Exception as e:  # noqa: BLE001
+        log(f"copies wait, could not ask Immich about its trash: {e}")
+        return (len(todo), False) if refusal(e) else (0, True)
+    refused = 0
+    for q in todo:
+        keep, ids = q["cover"], [p["id"] for p in q["photos"]]
+        trash = [i for i in ids if i != keep]
+        where = current(cur, ids)
+        stacks = {s for s in where.values() if s}
+        if set(where) == {keep}:        # done before, only the answer was lost
+            stackstate.copies_gone(state, q, trash, now)
+            continue
+        ours = stackstate.ours(state)
+        if len(where) < len(ids) or not stacks <= set(ours) | stackstate.taken_apart(state):
+            forget(q, "photos changed")
+            continue
+        try:
+            for s in stacks & set(ours):
+                there = current(cur, ours[s]["members"])
+                stackstate.take_apart(state, s, [i for i in ours[s]["members"] if i in there],
+                                      q["photos"][0]["at"], now)
+            if stacks:
+                try:
+                    api.delete_stacks(cfg, sorted(stacks), q["owner"], opener=opener)
+                except Exception as e:
+                    if refusal(e):
+                        for s in stacks:
+                            stackstate.put_together(state, s)
+                    raise
+            why = api.resolve_copies(cfg, keep, trash, q["owner"], opener=opener)
+            if not why and set(current(cur, ids)) != {keep}:
+                why = "Immich said yes, but the photos did not move"
+        except Exception as e:  # noqa: BLE001
+            if not refusal(e):      # still approved, so tried next pass
+                log(f"Immich did not answer, stopping this pass: {e}")
+                return refused, True
+            why = str(e)
+        if why:     # asked again on the page: only a person can tell what to do now
+            refused += 1
+            forget(q, f"NOT trashed: {why}")
+            continue
+        stackstate.copies_gone(state, q, trash, now)
+        log(f"copies {q['id']}: kept {keep}, {len(trash)} to the trash")
+    return refused, False
 
 
 def settle_reviews(cfg, state, cur, now, opener=None, log=log):
@@ -361,12 +459,19 @@ def settle_reviews(cfg, state, cur, now, opener=None, log=log):
 def announce(cfg, state, now, opener=None, send=notify.send, log=log):
     """One message per owner with stacks they have not heard of. Returns failures."""
     failed = 0
-    for owner, new in sorted(stackstate.unannounced(state).items()):
+    fresh = {t: stackstate.unannounced(state, t) for t in stackstate.NO}
+    for owner in sorted(set().union(*fresh.values())):
+        new = sum(f.get(owner, 0) for f in fresh.values())
         if not notify.configured(cfg):
             log(f"{new} new stacks to review, and no [notify] to say so")
             continue
-        total = len(stackstate.proposals(state, "pending", owner))
-        body = f"{total} burst{'' if total == 1 else 's'} to review"
+        bursts, twice = (len(stackstate.proposals(state, "pending", owner, t))
+                         for t in ("proposals", "copies"))
+        total = bursts + twice
+        body = " and ".join(
+            f"{n} {word}{'' if n == 1 else 's'}"
+            for n, word in ((bursts, "burst"), (twice, "photo")) if n) + (
+            " saved twice" if twice else "") + " to review"
         if new < total:
             body += f", {new} new"
         try:
@@ -394,20 +499,30 @@ def check_model(cfg, opener=None):
 
 # ── commands ─────────────────────────────────────────────────────────────────
 def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
-         now=None, opener=None, log=log, out=print, queue=False):
+         now=None, opener=None, log=log, out=print, queue=False, only_copies=False):
     """Judge a stretch of the past."""
     now = time.time() if now is None else now
     owner_id, email = find_owner(cur, owner)
     reconcile(state, cur, now, log=log)
     photos = load_photos(cur, owner_id, since, until)
-    proposals, verdict = judge(cur, state, photos, rules_of(cfg))
+    looked = frozenset()
+    if cfg.stack_copies:
+        new, looked = look_for_copies(cfg, state, cur, email, photos, now, opener)
+        out(f"  {new} pictures saved twice{' added to the review page' if queue or apply else ''}")
+        if only_copies:
+            # What Immich flagged and is no copy may be a burst: `run` judges it now.
+            free = looked - stackstate.undecided_copies(state)
+            stackstate.arrive(state, sorted(free), now)
+            out(f"  {len(free)} flagged photos are not copies, to judge as bursts")
+            return 0
+    proposals, verdict = judge(cur, state, photos, rules_of(cfg), looked=looked)
     counts = {}
     for word in verdict.values():
         counts[word] = counts.get(word, 0) + 1
     out(f"  {len(photos)} photos, {len(proposals)} stacks proposed "
         f"({counts.get('proposed', 0)} photos)")
     for word, text in (("bulk", "in imports without real capture times"),
-                       ("duplicates", "held back: Immich flagged duplicates among them")):
+                       ("duplicates", "held back: there may be duplicates among them")):
         if counts.get(word):
             out(f"  {counts[word]} photos {text}")
     if limit:
@@ -456,7 +571,11 @@ def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None,
     # Before the early exit: an undone stack has to be learned while Immich still
     # has its photos where the person left them, not at the next upload.
     reconcile(state, cur, now, log=log)
-    refused = settle_reviews(cfg, state, cur, now, opener, log) if apply or review else 0
+    refused = 0
+    if apply or review:
+        refused, down = settle_copies(cfg, state, cur, now, opener, log)
+        if not down:    # an approved stack may be waiting for the one it replaces to go
+            refused += settle_reviews(cfg, state, cur, now, opener, log)
     asked = stackstate.due(state, now, ARRIVALS_PER_PASS)
     if not asked:
         log("nothing to look at")
@@ -477,9 +596,21 @@ def run_once(cfg, state, cur, apply=False, recent_days=0, now=None, opener=None,
         photos = {}
         for start, end in windows([at for at, _ in arrived], WINDOW):
             photos.update((p.id, p) for p in load_photos(cur, owner_id, start, end))
+        looked = frozenset()
+        if cfg.stack_copies:
+            try:
+                new, looked = look_for_copies(
+                    cfg, state, cur, email, list(photos.values()), now, opener)
+            except Exception as e:  # noqa: BLE001 - no pictures, no verdict
+                log(f"could not compare photos, looking again later: {e}")
+                stackstate.postpone(state, only, now)
+                continue
+            if new:
+                log(f"{new} pictures saved twice, to review")
         proposals, verdict = judge(
             cur, state, list(photos.values()), rules_of(cfg), now=now,
-            quiet=cfg.stack_quiet, patience=cfg.max_age_days * 86400, only=only)
+            quiet=cfg.stack_quiet, patience=cfg.max_age_days * 86400, only=only,
+            looked=looked)
         later = set()
         if apply and proposals:
             if not model_ok:
@@ -550,6 +681,13 @@ def undo(cfg, state, cur, stack_ids=None, again=False, apply=False, now=None,
                 stackstate.mark(state, s, "undone")
                 if not again:
                     stackstate.separate_all(state, ours[s]["members"], now)
+    if stack_ids is None:
+        # Taken apart to trash a copy and not written again yet: do not bring it back.
+        for q in stackstate.proposals(state, "approved"):
+            if q["id"] in stackstate.taken_apart(state):
+                stackstate.drop(state, q["id"])
+                if not again:
+                    stackstate.separate_all(state, [p["id"] for p in q["photos"]], now)
     out(f"  undid {len(chosen)} stacks"
         f"{'' if again else '; those photos will not be stacked together again'}")
     return 0
@@ -609,6 +747,8 @@ def parse_args(argv):
                    help="write a page showing every proposed stack")
     s.add_argument("--queue", action="store_true",
                    help="put the stacks on the review page instead of writing them")
+    s.add_argument("--copies", action="store_true",
+                   help="only look for pictures saved twice ([stack] copies = true)")
     r = command("run", "judge what the workflow step noted")
     r.add_argument("--recent-days", type=int, default=0,
                    help="also look at everything uploaded in the last N days")
@@ -636,6 +776,8 @@ def main(argv=None, env=None, connect=None, opener=None):
                     state, [str(uuid.UUID(i)) for i in g.split(",")], time.time())
         print(f"  {len(args.groups)} groups will not be stacked")
         return 0
+    if getattr(args, "copies", False) and not cfg.stack_copies:
+        raise SystemExit("--copies needs [stack] copies = true")
     # Only the timer's command takes its default from the configuration: a scan or
     # an undo typed by hand writes when told to, never because a file said so.
     mode = ("off" if args.dry_run else "auto" if args.apply
@@ -650,18 +792,21 @@ def main(argv=None, env=None, connect=None, opener=None):
         cur = conn.cursor()
         if cfg.check_schema:
             schema.check(cur, schema.STACK_REQUIRED)
+            if cfg.stack_copies:
+                schema.check(cur, schema.COPIES_REQUIRED)
         with open_state(cfg, apply or review) as state:
             if args.command == "scan":
                 until = time.time() if args.until is None else args.until
                 code = scan(cfg, state, cur, args.owner, args.since, until, apply,
-                            args.review, args.limit, opener=opener, queue=review)
+                            args.review, args.limit, opener=opener, queue=review,
+                            only_copies=args.copies)
             elif args.command == "undo":
                 return undo(cfg, state, cur, None if args.all else args.stack,
                             args.again, apply, opener=opener)
             else:
                 code = run_once(cfg, state, cur, apply, args.recent_days, opener=opener,
                                 review=review)
-            if args.notify and review and announce(cfg, state, time.time(), opener):
+            if args.notify and (review or (apply and cfg.stack_copies)) and announce(cfg, state, time.time(), opener):
                 code = 1
             return code
     finally:

@@ -45,7 +45,7 @@ let
       apply = true;   # the timer is where dry-run is opted out of
     };
     stack = {
-      inherit (cfg.autoStack) mode threshold average gap span owners;
+      inherit (cfg.autoStack) mode copies threshold average gap span owners;
       calibrated_for = cfg.autoStack.calibratedFor;
       quiet = cfg.autoStack.quiet;
     };
@@ -193,6 +193,15 @@ in
           somebody approves, `auto` writes them all.
         '';
       };
+      copies = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Also look for the same picture saved twice. Needs `mode = "review"`: what is
+          found waits on the page, and approving moves the extra files to Immich's
+          trash. The API key needs asset.delete and duplicate.delete.
+        '';
+      };
       review = {
         listenAddress = mkOption { type = types.str; default = "127.0.0.1"; };
         port = mkOption { type = types.port; default = 8352; };
@@ -306,6 +315,9 @@ in
     } {
       assertion = reviewing -> cfg.autoStack.review.url != "";
       message = "autoStack.mode = \"review\" needs autoStack.review.url, or nobody can open the page.";
+    } {
+      assertion = cfg.autoStack.copies -> reviewing;
+      message = "autoStack.copies needs autoStack.mode = \"review\": copies are only trashed once approved.";
     }];
 
     # `environment` is a freeform attrsOf str and NixOS merges it across modules,

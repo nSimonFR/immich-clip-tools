@@ -14,9 +14,9 @@ keywords = [ "immich", "clip", "photos", "workflow", "plugin" ]
 
 # Near-stdlib on purpose. This runs as a sidecar next to a photo server, often on
 # small hardware, and every added dependency is another thing that can fail to
-# build on arm64 at 3am. psycopg2 is the only one, and it is imported lazily
-# inside connect_pg() so the modules — and the entire unit suite — load without it.
-dependencies = [ "psycopg2-binary>=2.9" ]
+# build on arm64 at 3am. Both are imported lazily, inside the function that needs
+# them: psycopg2 to reach the database, Pillow to compare two thumbnails.
+dependencies = [ "psycopg2-binary>=2.9", "pillow>=10" ]
 
 [project.optional-dependencies]
 test = [ "pytest>=7" ]

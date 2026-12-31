@@ -55,6 +55,8 @@ uploads are stacked a few minutes after the burst stops arriving.
   you undo is never made again.
 - **Off until you have looked.** `immich-clip-stack scan --review page.html` shows
   every stack it would make, and `undo --all` takes back every one it made.
+- **Copies are not bursts.** The same picture saved twice can be shown for review and
+  sent to Immich's trash, albums and tags merged into the file you keep.
 
 See **[docs/stacks.md](./docs/stacks.md)**.
 

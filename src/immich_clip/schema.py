@@ -45,6 +45,13 @@ STACK_REQUIRED = {
 }
 
 
+#: What looking for copies adds to that.
+COPIES_REQUIRED = {
+    "asset": ["thumbhash", "width", "height", "livePhotoVideoId"],
+    "asset_exif": ["assetId", "fileSizeInByte", "model"],
+}
+
+
 class SchemaMismatch(Exception):
     """Immich's schema is not the shape the SQL expects."""
 
