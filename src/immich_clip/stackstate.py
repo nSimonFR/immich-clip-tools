@@ -251,18 +251,27 @@ def drop(conn, proposal_id, table="proposals"):
     conn.commit()
 
 
-def take_apart(conn, stack_id, at, now):
+def take_apart(conn, stack_id, members, at, now):
     """Before one of our stacks is undone to trash a copy in it: the rest of it was
-    approved once, so it is queued to be written again without asking."""
-    owner, cover, members = conn.execute(
-        "SELECT owner, cover, members FROM stacks WHERE stackId = ?", (stack_id,)).fetchone()
-    body = {"id": stack_id, "cover": cover, "replaces": "", "similarity": 1.0,
-            "photos": [{"id": i, "at": at, "name": ""} for i in json.loads(members)]}
+    approved once, so it is queued to be written again without asking. `members` are
+    those still there: a frame trashed since must not hold the others back."""
+    owner, cover = conn.execute(
+        "SELECT owner, cover FROM stacks WHERE stackId = ?", (stack_id,)).fetchone()
+    body = {"id": stack_id, "cover": cover if cover in members else members[0],
+            "replaces": "", "similarity": 1.0,
+            "photos": [{"id": i, "at": at, "name": ""} for i in members]}
     with conn:
         conn.execute("UPDATE stacks SET status = 'apart' WHERE stackId = ?", (stack_id,))
         conn.execute("INSERT OR REPLACE INTO proposals (id, owner, body, status, createdAt) "
                      "VALUES (?, ?, ?, 'approved', ?)",
                      (stack_id, owner, json.dumps(body), int(now)))
+
+
+def put_together(conn, stack_id):
+    """Immich refused to undo it after all: still ours, as it was."""
+    with conn:
+        conn.execute("UPDATE stacks SET status = 'ours' WHERE stackId = ?", (stack_id,))
+        conn.execute("DELETE FROM proposals WHERE id = ?", (stack_id,))
 
 
 def taken_apart(conn):

@@ -35,7 +35,7 @@ header span{flex:1;font-size:14px}
 figure{margin:0;flex:none}
 img{height:min(230px,42vw);min-width:90px;display:block;border-radius:6px;background:#8882}
 figcaption{font-size:13px;opacity:.75;padding-top:3px}
-figcaption b{color:var(--bad)}
+figcaption b{color:#c62828;color:light-dark(#c62828,#ff8a80)}
 .copies figure:not(.cover):not(.out) img{filter:grayscale(1);opacity:.55}
 .copies figcaption{max-width:240px;overflow-wrap:anywhere}
 .cover img{outline:3px solid var(--go);outline-offset:-3px}

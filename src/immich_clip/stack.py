@@ -289,7 +289,7 @@ def write(cfg, state, cur, owner, proposal, now, opener=None):
         stackstate.unplan(state, proposal.cover)
         raise Refused(str(e))
     except urllib.error.HTTPError as e:
-        if 400 <= e.code < 500 and e.code not in (408, 429):
+        if refusal(e):
             stackstate.unplan(state, proposal.cover)
             raise Refused(f"HTTP {e.code} (does the key belong to {owner} and allow "
                           "asset.update?)")
@@ -332,8 +332,27 @@ def write_all(cfg, state, cur, owner, proposals, now, opener=None, log=log):
     return written, later, False
 
 
+def refusal(e):
+    """Did Immich say no, rather than nothing?"""
+    return isinstance(e, api.NoKeyForOwner) or (
+        isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500
+        and e.code not in (408, 429))
+
+
 def settle_copies(cfg, state, cur, now, opener=None, log=log):
     """Trash the copies a person approved. Returns (refused, server down)."""
+    def forget(q, why):
+        ids = [p["id"] for p in q["photos"]]
+        stackstate.drop(state, q["id"], "copies")
+        stackstate.arrive(state, list(current(cur, ids)), now)
+        log(f"copies {q['id']}: {why}, looking again")
+
+    asked = stackstate.proposals(state, "pending", table="copies")
+    where = current(cur, {p["id"] for q in asked for p in q["photos"]}) if asked else {}
+    fine = {"", *stackstate.ours(state), *stackstate.taken_apart(state)}
+    for q in asked:
+        if any(where.get(p["id"]) not in fine for p in q["photos"]):
+            forget(q, "photos changed")
     todo = stackstate.proposals(state, "approved", table="copies")[:COPIES_PER_PASS]
     if not todo:
         return 0, False
@@ -343,7 +362,7 @@ def settle_copies(cfg, state, cur, now, opener=None, log=log):
             return len(todo), False
     except Exception as e:  # noqa: BLE001
         log(f"copies wait, could not ask Immich about its trash: {e}")
-        return 0, True
+        return (len(todo), False) if refusal(e) else (0, True)
     refused = 0
     for q in todo:
         keep, ids = q["cover"], [p["id"] for p in q["photos"]]
@@ -355,30 +374,32 @@ def settle_copies(cfg, state, cur, now, opener=None, log=log):
             continue
         ours = stackstate.ours(state)
         if len(where) < len(ids) or not stacks <= set(ours) | stackstate.taken_apart(state):
-            stackstate.drop(state, q["id"], "copies")
-            stackstate.arrive(state, list(where), now)
-            log(f"copies {q['id']}: photos changed, looking again")
+            forget(q, "photos changed")
             continue
         try:
             for s in stacks & set(ours):
-                stackstate.take_apart(state, s, q["photos"][0]["at"], now)
+                there = current(cur, ours[s]["members"])
+                stackstate.take_apart(state, s, [i for i in ours[s]["members"] if i in there],
+                                      q["photos"][0]["at"], now)
             if stacks:
-                api.delete_stacks(cfg, sorted(stacks), q["owner"], opener=opener)
+                try:
+                    api.delete_stacks(cfg, sorted(stacks), q["owner"], opener=opener)
+                except Exception as e:
+                    if refusal(e):
+                        for s in stacks:
+                            stackstate.put_together(state, s)
+                    raise
             why = api.resolve_copies(cfg, keep, trash, q["owner"], opener=opener)
             if not why and set(current(cur, ids)) != {keep}:
                 why = "Immich said yes, but the photos did not move"
-        except (api.NoKeyForOwner, urllib.error.HTTPError) as e:
-            if getattr(e, "code", 400) >= 500 or getattr(e, "code", 400) in (408, 429):
+        except Exception as e:  # noqa: BLE001
+            if not refusal(e):      # still approved, so tried next pass
                 log(f"Immich did not answer, stopping this pass: {e}")
                 return refused, True
             why = str(e)
-        except Exception as e:  # noqa: BLE001 - still approved, so tried next pass
-            log(f"Immich did not answer, stopping this pass: {e}")
-            return refused, True
-        if why:
-            stackstate.drop(state, q["id"], "copies")
+        if why:     # asked again on the page: only a person can tell what to do now
             refused += 1
-            log(f"copies {q['id']} NOT trashed: {why}")
+            forget(q, f"NOT trashed: {why}")
             continue
         stackstate.copies_gone(state, q, trash, now)
         log(f"copies {q['id']}: kept {keep}, {len(trash)} to the trash")
@@ -660,6 +681,13 @@ def undo(cfg, state, cur, stack_ids=None, again=False, apply=False, now=None,
                 stackstate.mark(state, s, "undone")
                 if not again:
                     stackstate.separate_all(state, ours[s]["members"], now)
+    if stack_ids is None:
+        # Taken apart to trash a copy and not written again yet: do not bring it back.
+        for q in stackstate.proposals(state, "approved"):
+            if q["id"] in stackstate.taken_apart(state):
+                stackstate.drop(state, q["id"])
+                if not again:
+                    stackstate.separate_all(state, [p["id"] for p in q["photos"]], now)
     out(f"  undid {len(chosen)} stacks"
         f"{'' if again else '; those photos will not be stacked together again'}")
     return 0

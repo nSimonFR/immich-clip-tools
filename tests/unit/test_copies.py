@@ -304,16 +304,78 @@ def test_nothing_is_deleted_for_good(lib, state, cfg):  # noqa: F811
     assert not lib.resolved and twice(state, "approved")
 
 
-def test_a_refusal_keeps_the_stack_and_is_not_repeated(lib, state, cfg):  # noqa: F811
-    a, b = add(lib, 0, "x"), add(lib, 0, "x")
-    stacked(lib, state, cfg, a, b)
+def approved_in_a_stack(lib, state, cfg):  # noqa: F811
+    """A stack of [small, a, b], where small is a copy of a and may go."""
+    ids = small, a, b = add(lib, 0, "x", name="s"), add(lib, 0, "x", name="long"), add(lib, 5)
+    stacked(lib, state, cfg, *ids)
     ask(lib, state, cfg, a, now=NOW + 600)
     say(state, [twice(state)[0]["id"]])
+    return ids
+
+
+def test_a_refusal_keeps_the_stack_and_asks_again(lib, state, cfg):  # noqa: F811
+    ids = approved_in_a_stack(lib, state, cfg)
     lib.no = "no permission"
     assert "NOT trashed: no permission" in ask(lib, state, cfg, now=NOW + 1200)
-    assert not lib.gone and lib.groups() == [sorted([a, b])]
+    assert not lib.gone and lib.groups() == [sorted(ids)]
     ask(lib, state, cfg, now=NOW + 1800)
-    assert len(lib.resolved) == 1
+    assert len(lib.resolved) == 1 and len(twice(state)) == 1
+
+
+def refuse(*args, **kw):
+    raise urllib.error.HTTPError("u", 403, "no", {}, None)
+
+
+def test_a_stack_immich_will_not_undo_stays_ours(lib, state, cfg, monkeypatch):  # noqa: F811
+    ids = approved_in_a_stack(lib, state, cfg)
+    monkeypatch.setattr(stack.api, "delete_stacks", refuse)
+    ask(lib, state, cfg, now=NOW + 1200)
+    assert [set(s["members"]) for s in stackstate.ours(state).values()] == [set(ids)]
+    assert not stackstate.proposals(state, "approved") and not lib.resolved
+
+
+def test_a_frame_trashed_earlier_does_not_dissolve_the_stack(lib, state, cfg):  # noqa: F811
+    small, a, b, c = (add(lib, 0, "x", name="s"), add(lib, 0, "x", name="long"),
+                      add(lib, 5), add(lib, 6))
+    stacked(lib, state, cfg, small, a, b, c)
+    ask(lib, state, cfg, a, now=NOW + 600)
+    lib.gone.add(c)
+    say(state, [twice(state)[0]["id"]])
+    ask(lib, state, cfg, now=NOW + 1200)
+    assert lib.groups() == [sorted([a, b])]
+
+
+def test_not_knowing_about_the_trash_does_not_hold_up_bursts(
+        lib, state, cfg, monkeypatch):  # noqa: F811
+    a, b, c, d = add(lib, 0, "x"), add(lib, 0, "x"), add(lib, 900), add(lib, 901)
+    ask(lib, state, cfg, a, b, c, d)
+    say(state, [twice(state)[0]["id"]])
+    stackstate.decide(state, ME, [stackstate.proposals(state, "pending")[0]["id"]], [], NOW)
+    monkeypatch.setattr(stack.api, "trash_enabled", refuse)
+    ask(lib, state, cfg, now=NOW + 600)
+    assert lib.groups() == [sorted([c, d])] and not lib.resolved
+
+
+def test_a_copy_trashed_by_hand_leaves_the_page_and_frees_the_burst(
+        lib, state, cfg):  # noqa: F811
+    a, small, b = add(lib, 0, "x", name="long"), add(lib, 0, "x", name="s"), add(lib, 5)
+    ask(lib, state, cfg, a, small, b)
+    lib.gone.add(small)
+    ask(lib, state, cfg, now=NOW + 600)
+    assert not twice(state) and bursts(state) == [{a, b}]
+
+
+def test_undoing_everything_includes_a_stack_about_to_come_back(
+        lib, state, cfg):  # noqa: F811
+    approved_in_a_stack(lib, state, cfg)
+    lib.fail = TimeoutError("down")
+    ask(lib, state, cfg, now=NOW + 1200)
+    stack.undo(cfg, state, Cur(lib), apply=True, now=NOW + 1300, out=lambda m: None,
+               log=lambda m: None)
+    lib.fail = None
+    ask(lib, state, cfg, now=NOW + 1800)
+    ask(lib, state, cfg, now=NOW + 2400)
+    assert not lib.stacks and not bursts(state)
 
 
 def test_unreachable_thumbnails_postpone_the_verdict(lib, state, cfg, monkeypatch):  # noqa: F811
