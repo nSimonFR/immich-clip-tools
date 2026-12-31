@@ -20,14 +20,20 @@ import math
 import urllib.error
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations
+
+from .logs import logger
+
+log = logger("immich-clip-copies")
 
 #: Measured on one library: 542 copies reached 3.5, 4.0 and 2.8 on these three
 #: scales. Separate shots of a still scene start near 5 in grey, most above 12.
 SKETCH, GREY, COLOUR = 4.0, 4.0, 4.0
 #: Seconds. Copies keep the shutter time, to the second at worst.
 SAME_MOMENT = 1.0
-#: A larger group is Immich lumping look-alikes (scans, slides), not copies.
+#: A larger group is Immich lumping look-alikes together: the slices of a medical
+#: scan, slides. Those pass for copies here too, so none of them is considered.
 MAX_GROUP = 30
 #: Tells a copies answer from a stack one on the page.
 ID = "copy-"
@@ -67,6 +73,7 @@ def load(cur, ids):
 
 
 # ── the sketch ───────────────────────────────────────────────────────────────
+@lru_cache(maxsize=4096)
 def coefficients(sketch):
     """The thumbhash's cosine coefficients: {(channel, x, y): value}.
 
@@ -122,29 +129,36 @@ def find(shots, thumbnail, apart=frozenset()):
     are not copies. A raw file and its JPEG are left alone: people keep both.
     """
     pairs, looked, groups = set(), set(), defaultdict(list)
-    shots = sorted(shots, key=lambda s: (s.at, s.id))
+    for s in shots:
+        if s.group:
+            groups[s.group].append(s)
+    shots = sorted((s for s in shots if len(groups.get(s.group, ())) <= MAX_GROUP),
+                   key=lambda s: (s.at, s.id))
     for i, a in enumerate(shots):
-        if a.group:
-            groups[a.group].append(a)
         for b in shots[i + 1:]:
             if b.at - a.at > SAME_MOMENT:
                 break
             pairs.add((a, b))
     for members in groups.values():
         if len(members) <= MAX_GROUP:
-            pairs.update(combinations(members, 2))
+            pairs.update(combinations(sorted(members, key=lambda s: (s.at, s.id)), 2))
             looked.update(s.id for s in members)
 
     seen = {}
 
     def picture(shot):
         if shot.id not in seen:
+            seen[shot.id] = None
             try:
-                seen[shot.id] = shrink(thumbnail(shot.id)[1])
+                data = thumbnail(shot.id)[1]
             except urllib.error.HTTPError as e:
                 if e.code >= 500 or e.code in (408, 429):
                     raise   # overloaded; anything else will not change its mind
-                seen[shot.id] = None
+                return None
+            try:
+                seen[shot.id] = shrink(data)
+            except OSError as e:    # how Pillow says "not a picture"
+                log(f"thumbnail of {shot.id} cannot be read: {e}")
         return seen[shot.id]
 
     same = set()

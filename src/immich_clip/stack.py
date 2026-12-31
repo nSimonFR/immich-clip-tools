@@ -478,7 +478,7 @@ def check_model(cfg, opener=None):
 
 # ── commands ─────────────────────────────────────────────────────────────────
 def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
-         now=None, opener=None, log=log, out=print, queue=False):
+         now=None, opener=None, log=log, out=print, queue=False, only_copies=False):
     """Judge a stretch of the past."""
     now = time.time() if now is None else now
     owner_id, email = find_owner(cur, owner)
@@ -488,6 +488,12 @@ def scan(cfg, state, cur, owner, since, until, apply=False, review="", limit=0,
     if cfg.stack_copies:
         new, looked = look_for_copies(cfg, state, cur, email, photos, now, opener)
         out(f"  {new} pictures saved twice{' added to the review page' if queue or apply else ''}")
+        if only_copies:
+            # What Immich flagged and is no copy may be a burst: `run` judges it now.
+            free = looked - stackstate.undecided_copies(state)
+            stackstate.arrive(state, sorted(free), now)
+            out(f"  {len(free)} flagged photos are not copies, to judge as bursts")
+            return 0
     proposals, verdict = judge(cur, state, photos, rules_of(cfg), looked=looked)
     counts = {}
     for word in verdict.values():
@@ -713,6 +719,8 @@ def parse_args(argv):
                    help="write a page showing every proposed stack")
     s.add_argument("--queue", action="store_true",
                    help="put the stacks on the review page instead of writing them")
+    s.add_argument("--copies", action="store_true",
+                   help="only look for pictures saved twice ([stack] copies = true)")
     r = command("run", "judge what the workflow step noted")
     r.add_argument("--recent-days", type=int, default=0,
                    help="also look at everything uploaded in the last N days")
@@ -740,6 +748,8 @@ def main(argv=None, env=None, connect=None, opener=None):
                     state, [str(uuid.UUID(i)) for i in g.split(",")], time.time())
         print(f"  {len(args.groups)} groups will not be stacked")
         return 0
+    if getattr(args, "copies", False) and not cfg.stack_copies:
+        raise SystemExit("--copies needs [stack] copies = true")
     # Only the timer's command takes its default from the configuration: a scan or
     # an undo typed by hand writes when told to, never because a file said so.
     mode = ("off" if args.dry_run else "auto" if args.apply
@@ -760,7 +770,8 @@ def main(argv=None, env=None, connect=None, opener=None):
             if args.command == "scan":
                 until = time.time() if args.until is None else args.until
                 code = scan(cfg, state, cur, args.owner, args.since, until, apply,
-                            args.review, args.limit, opener=opener, queue=review)
+                            args.review, args.limit, opener=opener, queue=review,
+                            only_copies=args.copies)
             elif args.command == "undo":
                 return undo(cfg, state, cur, None if args.all else args.stack,
                             args.again, apply, opener=opener)

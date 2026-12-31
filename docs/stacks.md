@@ -107,6 +107,7 @@ any mode.
 - **"Not a copy" is remembered**, and those photos may then be stacked as a burst. So are
   photos Immich flagged that turn out to be separate shots.
 - **Copies inside a stack this tool made** are taken out, and the rest is stacked again.
+- **The past**: `scan --owner … --copies --queue` looks for copies only.
 - A raw file and its JPEG are both kept, and so is a black and white version.
 
 The key needs `asset.update`, `asset.delete`, `duplicate.delete` and `stack.delete`, and

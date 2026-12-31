@@ -112,7 +112,7 @@ def test_time_or_immich_has_to_bring_them_together():
 
 def test_a_huge_group_is_not_looked_at_and_stays_flagged():
     a = scene(1)
-    many = [Shot(f"{n:03}", n * 100, sketch=thumbhash(a), group="g") for n in range(31)]
+    many = [Shot(f"{n:03}", n * 0.2, sketch=thumbhash(a), group="g") for n in range(31)]
     assert copies.find(many, None) == ([], set())
 
 
@@ -125,6 +125,7 @@ def test_a_missing_thumbnail_is_no_verdict_and_a_busy_server_is_an_error():
             raise urllib.error.HTTPError("u", code, "no", {}, None)
         return fetch
     assert copies.find(shots, answer(404)) == ([], set())
+    assert copies.find(shots, lambda i: ("image/webp", b"torn")) == ([], set())
     with pytest.raises(urllib.error.HTTPError):
         copies.find(shots, answer(503))
 
@@ -233,6 +234,17 @@ def test_a_flagged_burst_is_stacked_once_it_was_compared(lib, state, cfg):  # no
     assert not bursts(state)
     ask(lib, state, cfg, a, b, now=NOW + 600)
     assert not twice(state) and bursts(state) == [{a, b}]
+
+
+def test_a_scan_for_copies_only_frees_the_flagged_bursts(lib, state, cfg):  # noqa: F811
+    a, b = add(lib, 0, "x"), add(lib, 0, "x")
+    c, d = add(lib, 900, duplicate=True), add(lib, 905, duplicate=True)
+    add(lib, 5000), add(lib, 5001)               # a burst nobody asked about
+    stack.scan(cfg, state, Cur(lib), ME, 0, NOW, queue=True, now=NOW, only_copies=True,
+               out=lambda m: None, log=lambda m: None)
+    assert {p["id"] for p in twice(state)[0]["photos"]} == {a, b} and not bursts(state)
+    ask(lib, state, cfg, now=NOW + 600)
+    assert bursts(state) == [{c, d}]
 
 
 def stacked(lib, state, cfg, *ids):  # noqa: F811
