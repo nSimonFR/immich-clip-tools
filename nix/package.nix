@@ -26,7 +26,7 @@ python3Packages.buildPythonPackage {
   # be a broken binary here anyway — so the dependency is dropped by name and the
   # real `psycopg2` supplied instead. Same module, same import.
   pythonRemoveDeps = [ "psycopg2-binary" ];
-  propagatedBuildInputs = [ python3Packages.psycopg2 ];
+  propagatedBuildInputs = [ python3Packages.psycopg2 python3Packages.pillow ];
   nativeCheckInputs = [ python3Packages.pytestCheckHook ];
 
   # Only the offline suite. The others need a live Immich, which the sandbox has
@@ -50,6 +50,7 @@ python3Packages.buildPythonPackage {
     "immich_clip.queue"
     "immich_clip.exclusions"
     "immich_clip.vectors"
+    "immich_clip.copies"
     "immich_clip.stack"
     "immich_clip.stackgroup"
     "immich_clip.stackreview"

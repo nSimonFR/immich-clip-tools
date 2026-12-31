@@ -77,10 +77,44 @@ nobody edited. The photos stay, and are not stacked together again unless you ad
   share a stack again, in `stacks.sqlite`. **Back that file up**: Immich keeps no
   record of what a deleted stack held.
 - **Flagged duplicates.** Immich's duplicate detection skips stacked photos, so
-  stacking them would hide them from that review. Resolve them, then scan again.
+  stacking them would hide them from that review. Resolve them and scan again, or
+  turn on [copies](#copies), which compares them first.
 - **Imports whose files lost their dates.** 25 or more photos, each within 10 s of the last,
   is a copy, not a burst.
 - **Archived, hidden and locked photos, and videos.**
+
+## Copies
+
+CLIP scores a burst and a photo saved twice about the same, so without help an
+export, a mail-sized resize or a card imported twice ends up as a "burst". With
+
+```toml
+[stack]
+copies = true      # needs the review page
+```
+
+each pass compares, before it stacks anything, photos taken in the same second and the
+photos in Immich's own duplicate groups (30 at most). Immich's thumbhash rules out most
+pairs, then the thumbnails are compared in grey and in colour. Copies appear on the
+review page, with size, date and file name. Nothing is trashed until you approve, in
+any mode.
+
+- **The file kept** has the most pixels, then motion, then camera data, then bytes. Pick
+  another on the page, for example when the dates differ: the date is not merged.
+- **The rest goes to Immich's trash** through its own duplicate resolution, which gives
+  the kept file their albums, tags, favourite, rating and description. If the trash is
+  turned off in Immich, nothing is done.
+- **"Not a copy" is remembered**, and those photos may then be stacked as a burst. So are
+  photos Immich flagged that turn out to be separate shots.
+- **Copies inside a stack this tool made** are taken out, and the rest is stacked again.
+- A raw file and its JPEG are both kept, and so is a black and white version.
+
+The key needs `asset.update`, `asset.delete`, `duplicate.delete` and `stack.delete`, and
+for the check on the trash `systemConfig.read`. Resolving
+is marked alpha in Immich's API (since 3.0); the integration suite covers it.
+
+The limits come from one library: 542 copies differed by at most 4.0 in grey and 2.8 in
+colour out of 255, while separate shots of a still scene mostly start above 12.
 
 ## The threshold
 

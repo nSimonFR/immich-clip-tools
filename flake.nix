@@ -66,6 +66,7 @@
                     autoStack = {
                       enable = true;
                       mode = "review";
+                      copies = true;
                       review.url = "https://h";
                       notify.command = [ "tell" ];
                       notify.webhookFile = "/hook";
@@ -79,15 +80,15 @@
             PYTHONPATH=${./src} python3 -c '
             from immich_clip.config import load
             c = load()
-            got = (c.stack_mode, c.review_port, c.review_url, c.notify_command)
-            assert got == ("review", 8352, "https://h", ("tell",)), got'
+            got = (c.stack_copies, c.stack_mode, c.review_port, c.review_url, c.notify_command)
+            assert got == (True, "review", 8352, "https://h", ("tell",)), got'
             touch $out
           '';
         };
 
         devShells.default = pkgs.mkShell {
           packages = [
-            (pkgs.python3.withPackages (ps: [ ps.pytest ps.psycopg2 ]))
+            (pkgs.python3.withPackages (ps: [ ps.pytest ps.psycopg2 ps.pillow ]))
             pkgs.extism-js
             pkgs.binaryen
           ];

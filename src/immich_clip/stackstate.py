@@ -10,6 +10,8 @@ exclusions nothing can rebuild, and resetting stacks must never risk them.
 * `separated` pairs a person took apart. NOT reproducible: Immich logs only the
               id of a deleted stack, never what was in it, and prunes even that.
 * `proposals` stacks waiting for a person: pending, then approved. Transient.
+* `copies`    the same, for one picture saved twice: `cover` is the file to keep.
+* `notcopies` pairs a person said are not copies. They may still share a stack.
 * `links`     the secret in each owner's review address.
 """
 
@@ -54,6 +56,20 @@ CREATE TABLE IF NOT EXISTS proposals (
     status     TEXT NOT NULL DEFAULT 'pending',
     createdAt  INTEGER NOT NULL,
     notifiedAt INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS copies (
+    id         TEXT PRIMARY KEY,
+    owner      TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    createdAt  INTEGER NOT NULL,
+    notifiedAt INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS notcopies (
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    PRIMARY KEY (a, b)
 );
 CREATE TABLE IF NOT EXISTS links (
     owner TEXT PRIMARY KEY,
@@ -186,21 +202,31 @@ def separate_all(conn, ids, now):
     separate(conn, combinations(sorted(set(ids)), 2), now)
 
 
-def separated(conn):
+def separated(conn, table="separated"):
     return frozenset(
-        frozenset(r) for r in conn.execute("SELECT a, b FROM separated"))
+        frozenset(r) for r in conn.execute(f"SELECT a, b FROM {table}"))
 
 
 # ── waiting for a person ─────────────────────────────────────────────────────
-def proposals(conn, status, owner=None):
+#: Each kind of question, and where a "no" to it is remembered.
+NO = {"proposals": "separated", "copies": "notcopies"}
+
+
+def proposals(conn, status, owner=None, table="proposals"):
     """Newest shots first: those are the ones somebody still remembers."""
     rows = [dict(json.loads(r[2]), id=r[0], owner=r[1]) for r in conn.execute(
-        "SELECT id, owner, body FROM proposals WHERE status = ? AND (? IS NULL OR owner = ?)",
+        f"SELECT id, owner, body FROM {table} WHERE status = ? AND (? IS NULL OR owner = ?)",
         (status, owner, owner))]
     return sorted(rows, key=lambda p: -p["photos"][0]["at"])
 
 
-def propose(conn, owner, row, now):
+def undecided_copies(conn):
+    """Ids of photos that may be about to go to the trash."""
+    return frozenset(p["id"] for (b,) in conn.execute("SELECT body FROM copies")
+                     for p in json.loads(b)["photos"])
+
+
+def propose(conn, owner, row, now, table="proposals"):
     """Queue one stack for review. Replaces a pending one it shares photos with, as
     when a late photo joins a burst. Returns "new", "known" when it was already
     there, or "busy" when such a stack is approved and about to be written."""
@@ -208,21 +234,64 @@ def propose(conn, owner, row, now):
     # Takes the write lock before reading, so an approval cannot land in between.
     conn.execute("BEGIN IMMEDIATE")
     with conn:
-        old = [(i, s) for i, s, b in conn.execute("SELECT id, status, body FROM proposals")
+        old = [(i, s) for i, s, b in conn.execute(f"SELECT id, status, body FROM {table}")
                if ids & {p["id"] for p in json.loads(b)["photos"]}]
         if any(s == "approved" for _, s in old):
             return "busy"
         if any(i == row["id"] for i, _ in old):
             return "known"
-        conn.executemany("DELETE FROM proposals WHERE id = ?", [(i,) for i, _ in old])
-        conn.execute("INSERT INTO proposals (id, owner, body, createdAt) VALUES (?, ?, ?, ?)",
+        conn.executemany(f"DELETE FROM {table} WHERE id = ?", [(i,) for i, _ in old])
+        conn.execute(f"INSERT INTO {table} (id, owner, body, createdAt) VALUES (?, ?, ?, ?)",
                      (row["id"], owner, json.dumps(row), int(now)))
     return "new"
 
 
-def drop(conn, proposal_id):
-    conn.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
+def drop(conn, proposal_id, table="proposals"):
+    conn.execute(f"DELETE FROM {table} WHERE id = ?", (proposal_id,))
     conn.commit()
+
+
+def take_apart(conn, stack_id, at, now):
+    """Before one of our stacks is undone to trash a copy in it: the rest of it was
+    approved once, so it is queued to be written again without asking."""
+    owner, cover, members = conn.execute(
+        "SELECT owner, cover, members FROM stacks WHERE stackId = ?", (stack_id,)).fetchone()
+    body = {"id": stack_id, "cover": cover, "replaces": "", "similarity": 1.0,
+            "photos": [{"id": i, "at": at, "name": ""} for i in json.loads(members)]}
+    with conn:
+        conn.execute("UPDATE stacks SET status = 'apart' WHERE stackId = ?", (stack_id,))
+        conn.execute("INSERT OR REPLACE INTO proposals (id, owner, body, status, createdAt) "
+                     "VALUES (?, ?, ?, 'approved', ?)",
+                     (stack_id, owner, json.dumps(body), int(now)))
+
+
+def taken_apart(conn):
+    return {r[0] for r in conn.execute("SELECT stackId FROM stacks WHERE status = 'apart'")}
+
+
+def copies_gone(conn, proposal, trashed, now):
+    """The copies are in the trash: in every approved stack the kept photo takes
+    their place, and what is left around it is judged again."""
+    keep = next(p for p in proposal["photos"] if p["id"] == proposal["cover"])
+    trashed = set(trashed)
+    with conn:
+        for i, b in conn.execute(
+                "SELECT id, body FROM proposals WHERE status = 'approved'").fetchall():
+            stack = json.loads(b)
+            left = [p for p in stack["photos"] if p["id"] not in trashed]
+            if len(left) == len(stack["photos"]):
+                continue
+            if keep["id"] not in {p["id"] for p in left}:
+                left.append(keep)
+            if stack["cover"] in trashed:
+                stack["cover"] = keep["id"]
+            if len(left) < 2:
+                conn.execute("DELETE FROM proposals WHERE id = ?", (i,))
+            else:
+                conn.execute("UPDATE proposals SET body = ? WHERE id = ?",
+                             (json.dumps(dict(stack, photos=left)), i))
+        conn.execute("DELETE FROM copies WHERE id = ?", (proposal["id"],))
+    arrive(conn, [keep["id"]], now)
 
 
 def edited(proposal, edit):
@@ -241,16 +310,20 @@ def edited(proposal, edit):
     return dict(proposal, photos=kept, cover=cover), out
 
 
-def decide(conn, owner, approve, wrong, now, edits=None):
+def decide(conn, owner, approve, wrong, now, edits=None, table="proposals"):
     """Record a review. Only what is still pending counts: a stack that changed
     after the page was loaded has a new id, and is shown again.
 
     `edits` is {id: {"cover": photo, "remove": [photo]}} for approved stacks. A
-    photo taken out never shares a stack with the ones that stayed."""
-    edits = edits or {}
+    photo taken out never shares a stack with the ones that stayed.
+
+    For copies the same words mean: keep `cover`, trash the others, and leave a
+    photo taken out alone. What turned out not to be a copy may be a burst, so it
+    is judged as one next."""
+    edits, no, free = edits or {}, NO[table], []
     conn.execute("BEGIN IMMEDIATE")
     with conn:
-        waiting = {p["id"]: p for p in proposals(conn, "pending", owner)}
+        waiting = {p["id"]: p for p in proposals(conn, "pending", owner, table)}
         wrong = [i for i in dict.fromkeys(wrong) if i in waiting]
         approve = [i for i in dict.fromkeys(approve) if i in waiting and i not in wrong]
         for i in list(approve):
@@ -260,27 +333,32 @@ def decide(conn, owner, approve, wrong, now, edits=None):
                 approve.remove(i)
                 wrong.append(i)
                 continue
-            conn.executemany("INSERT OR IGNORE INTO separated VALUES (?, ?, ?)",
+            free += out
+            conn.executemany(f"INSERT OR IGNORE INTO {no} VALUES (?, ?, ?)",
                              [(*sorted((a, b)), int(now)) for a in out for b in kept])
-            conn.execute("UPDATE proposals SET status = 'approved', body = ? WHERE id = ?",
+            conn.execute(f"UPDATE {table} SET status = 'approved', body = ? WHERE id = ?",
                          (json.dumps(stack), i))
         for i in wrong:
             ids = sorted(p["id"] for p in waiting[i]["photos"])
-            conn.executemany("INSERT OR IGNORE INTO separated VALUES (?, ?, ?)",
+            free += ids
+            conn.executemany(f"INSERT OR IGNORE INTO {no} VALUES (?, ?, ?)",
                              [(a, b, int(now)) for a, b in combinations(ids, 2)])
-            conn.execute("DELETE FROM proposals WHERE id = ?", (i,))
+            conn.execute(f"DELETE FROM {table} WHERE id = ?", (i,))
+    if table == "copies":
+        arrive(conn, free, now)
     return {"approved": len(approve), "wrong": len(wrong)}
 
 
-def unannounced(conn):
-    """{owner: how many pending stacks they have not been told about}"""
-    return dict(conn.execute("SELECT owner, count(*) FROM proposals "
+def unannounced(conn, table="proposals"):
+    """{owner: how many pending ones they have not been told about}"""
+    return dict(conn.execute(f"SELECT owner, count(*) FROM {table} "
                              "WHERE status = 'pending' AND notifiedAt = 0 GROUP BY owner"))
 
 
 def announced(conn, owner, now):
-    conn.execute("UPDATE proposals SET notifiedAt = ? WHERE owner = ? AND notifiedAt = 0",
-                 (int(now), owner))
+    for table in NO:
+        conn.execute(f"UPDATE {table} SET notifiedAt = ? WHERE owner = ? AND notifiedAt = 0",
+                     (int(now), owner))
     conn.commit()
 
 

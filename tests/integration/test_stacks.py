@@ -192,3 +192,49 @@ def test_the_past_can_be_scanned_and_reviewed(admin, cfg, state, burst, cur, tmp
     assert "1 stacks proposed" in out[0]
     assert a in page.read_text()
     assert stack_of(cur, a) is None
+
+
+def test_a_copy_goes_to_the_trash_and_its_album_moves_over(
+        admin, settings_for, state, embed, cur, tmp_path):
+    from PIL import Image
+    tiny = Image.effect_noise((6, 5), 90).convert("RGB")
+    ids = []
+    for size in ((800, 600), (320, 240)):
+        path = tmp_path / f"{size[0]}.png"
+        tiny.resize(size, Image.Resampling.BICUBIC).save(path)
+        ids.append(admin.upload(str(path)))
+        embed(ids[-1], NORTH)
+    big, small = ids
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        cur.execute('SELECT count(*) FROM asset a JOIN asset_exif e ON e."assetId" = a.id '
+                    'WHERE a.id = ANY(%s::uuid[]) AND a.thumbhash IS NOT NULL '
+                    'AND a.width IS NOT NULL AND e."dateTimeOriginal" IS NOT NULL', (ids,))
+        if cur.fetchone()[0] == 2:
+            break
+        time.sleep(0.5)
+    cur.execute('UPDATE asset SET "fileCreatedAt" = \'1979-06-01\', visibility = \'timeline\' '
+                'WHERE id = ANY(%s::uuid[])', (ids,))
+    album = admin.create_album("copies", [small])
+    cfg = settings_for(model=MODEL, stack_calibrated_for=MODEL, stack_quiet=0,
+                       stack_mode="review", stack_copies=True, review_port=1)
+    # Stacked first, as they would have been before copies were looked for.
+    now = time.time()
+    stackstate.arrive(state, ids, now)
+    stack.run_once(cfg.with_(stack_copies=False), state, cur, apply=True, now=now, log=print)
+    assert stack_of(cur, big)
+
+    stackstate.arrive(state, [big], now)
+    assert stack.run_once(cfg, state, cur, review=True, now=now, log=print) == 0
+    [q] = stackstate.proposals(state, "pending", table="copies")
+    assert q["cover"] == big
+    stackstate.decide(state, q["owner"], [q["id"]], [], now, table="copies")
+    assert stack.run_once(cfg, state, cur, review=True, now=now, log=print) == 0
+    cur.execute('SELECT id, "deletedAt" IS NOT NULL, status, "stackId" FROM asset '
+                'WHERE id = ANY(%s::uuid[])', (ids,))
+    got = {str(r[0]): r[1:] for r in cur.fetchall()}
+    assert got[big][0] is False and got[small][:2] == (True, "trashed")
+    assert got[big][2] is None
+    cur.execute('SELECT count(*) FROM album_asset WHERE "albumId" = %s AND "assetId" = %s',
+                (album, big))
+    assert cur.fetchone()[0] == 1

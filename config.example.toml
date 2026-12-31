@@ -110,6 +110,10 @@ batch = 20
 # Whose uploads `run --recent-days N` looks at again. Email or user id.
 owners = []
 
+# Also look for the same picture saved twice. Whatever is found waits on the review
+# page; approving moves the extra files to Immich's trash. See docs/stacks.md.
+copies = false
+
 [review]
 # The page where stacks are approved. Off unless `listen` is set. Its own port, so
 # publishing it does not publish the sidecar. `url` is the address people reach.

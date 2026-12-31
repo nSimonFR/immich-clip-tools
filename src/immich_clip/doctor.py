@@ -139,6 +139,8 @@ def check_stacks(cfg, connect=None):
         try:
             conn.autocommit = True
             schema.check(conn.cursor(), schema.STACK_REQUIRED)
+            if cfg.stack_copies:
+                schema.check(conn.cursor(), schema.COPIES_REQUIRED)
         finally:
             conn.close()
         state = stackstate.connect(cfg.stack_db)
@@ -147,6 +149,9 @@ def check_stacks(cfg, connect=None):
                                     f"{len(stackstate.ours(state))} stacks made, "
                                     f"{len(stackstate.proposals(state, 'pending'))} to review, "
                                     f"{stackstate.waiting(state)} uploads to judge")
+            if cfg.stack_copies:
+                n = len(stackstate.proposals(state, "pending", table="copies"))
+                yield _ok("copies", f"{n} to review")
         finally:
             state.close()
     except Exception as e:  # noqa: BLE001
